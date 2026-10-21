@@ -327,12 +327,12 @@ if STATS:
 
 
 class RetryingRequest(HttpRequest):
-    """A request that rides out a blip, sits out the minute limit, and counts.
+    """A request that rides out a blip, sits out the minute limit and counts.
 
     Two retry policies, because they are two failures. The library's own
     backoff is short, jittered and asked for per call – it covers a 5xx or a
     passing 429. A per-minute quota needs a wait that outlasts the window, so
-    that one is fixed, announced, and skipped entirely when the caller turns it
+    that one is fixed, announced and skipped entirely when the caller turns it
     off. Each pass through the quota loop is counted; the library's own retries
     happen inside one of them and are not – see Calls.
     """
@@ -362,7 +362,7 @@ class RetryingRequest(HttpRequest):
 # the next, and each of three retries starts over at IPv6. A token refresh
 # reached IPv4, but only after 76s. So a Google host's addresses come back in
 # the order of a race, as a browser orders them (RFC 8305): the family the
-# resolver lists first starts, the other joins after a head start, and the one
+# resolver lists first starts, the other joins after a head start and the one
 # that completes a handshake first is listed first. Installed on import, so a
 # script driving Client or Document gets it too.
 HEAD_START = 0.25     # RFC 8305's suggested delay before the next family starts
@@ -607,7 +607,7 @@ def split_flags(argv, valued=(), known=()):
     Positional arguments are unbounded in both tools, so a value like a field
     mask or a tab id cannot also be positional without the two turning
     ambiguous. Returns the --name=value pairs (None where the flag was absent,
-    so an empty value stays distinguishable), the bare flags, and the rest.
+    so an empty value stays distinguishable), the bare flags and the rest.
 
     An unrecognised option is refused rather than dropped: a mistyped --dry-run
     would otherwise be swallowed and the write would go through for real.

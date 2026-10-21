@@ -750,7 +750,7 @@ def comma_separated_formula(text):
     people to ignore warnings.
 
     Commas inside quotes are never counted, and BOTH kinds of quote matter: a
-    string literal takes "double" ones, a sheet name single ones, and a tab may
+    string literal takes "double" ones, a sheet name single ones and a tab may
     legitimately be called 'Test, Komma' – measured, ='Test, Komma'!A1 returns
     its value quite happily. A doubled quote toggles off and straight back on,
     leaving the scan in the right state either way.
@@ -1022,7 +1022,7 @@ class Client(gcomments.Threads):
         return place_comments(found, threads, annotations, titles)
 
     def info(self):
-        """Spreadsheet metadata: title, locale, and every tab's properties."""
+        """Spreadsheet metadata: title, locale and every tab's properties."""
         return self.service.get(spreadsheetId=self.id).execute()
 
     def first_tab(self):

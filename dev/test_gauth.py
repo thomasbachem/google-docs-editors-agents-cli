@@ -176,7 +176,6 @@ def with_env(value):
             os.environ["GAPI_RETRIES"] = old
 
 
-
 # The retired GTOOLS_ spelling still has to reach the code, or a caller that set
 # it loses the setting with nothing said – a build that set the old name would
 # have stopped counting its calls.
