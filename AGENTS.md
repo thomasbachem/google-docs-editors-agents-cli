@@ -65,6 +65,9 @@ Putting them back:
   `gdocs index` each time
 - Comments: `gsheets comments --all <sheet>` or `gdocs comments --all <doc>`, then one
   `batch` of `{"deleteComment": {"commentId": "…"}}` per id – a thread made in the editor too
+- Pending suggestions: the ids on `gdocs index`'s `suggested` rows, then one `batch` of
+  `{"deleteSuggestion": {"suggestionId": "…"}}` per id, which withdraws them without a trace –
+  suggested text only, since a suggested style change or table row has no row there
 
 `gsheets delete-rows` is structural: it shrinks the grid rather than blanking cells, so restore the
 count with `appendDimension` through `gsheets batch`, or with `insert-rows` at a given position.

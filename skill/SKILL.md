@@ -113,6 +113,11 @@ In Docs:
 - **A new paragraph inherits the previous one's style.** Text appended under a TITLE is
   TITLE too, silently. Write the text first and style afterwards: styles shift no
   indices, so one `index` read still covers every range.
+- **Pending suggestions are marked.** `get` shows text proposed for insertion as
+  `{++this++}` and text proposed for removal as `{--this--}`. Both count in every index,
+  and `index` gives each one's range and id on a `suggested` row. `replace` never matches
+  into or across text proposed for removal, and replacing inside a proposed insertion
+  silently turns the new text into ordinary text - leave someone else's suggestion to them.
 - **`comments` lists the open threads with the text each is on,** its tab as `--tab=` takes
   it and its index range, current as of that read; `reply`, `resolve` and `reopen` take the
   id, and `comment` starts a thread on an index range - read `index` first, as for any edit.

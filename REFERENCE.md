@@ -239,6 +239,49 @@ sufficient`.
 Not measured: a comment on a chip, an image or a footnote mark, or in a header, a footer or a child
 tab – the code reads a child tab's anchors as it reads any tab's.
 
+## Suggestions in a document's text
+
+A pending suggestion – text proposed in suggesting mode, not yet accepted – sits in the text itself,
+the suggested words and the ones they would replace both there. Measured on 2026-12-05 on the
+scratch document, three suggestions written with `writeControl.writeMode: SUGGEST` and read with
+the default view mode, which came back as `SUGGESTIONS_INLINE` for the owner:
+
+| Suggested | The runs |
+|---|---|
+| `darin` -> `drin` | `drin` with `suggestedInsertionIds`, then `darin` with `suggestedDeletionIds` – one id on both |
+| a new paragraph | one run, its `\n` included, with `suggestedInsertionIds` |
+| `bleibt` deleted | the run with `suggestedDeletionIds` |
+
+Both halves count in every index: on 2026-10-11, an insert placed by counting a pending
+`Dritter` -> `Letzter` in full landed exactly where intended. So plain text reads them run together,
+`drindarin`, which `get` used to print. Now `index` keeps that text – it is what the indices count –
+and adds a row per suggestion with its range and id, while `get` marks them in CriticMarkup:
+`{++drin++}{--darin--}`, a suggested paragraph break as `¶` inside the marker. The document's own
+list, `Document.suggestions`, comes with the read that carries the comments – masked to
+`suggestions(suggestionId,status,summaryText)` it is a few hundred bytes – and gives each suggestion
+as `OPEN`, `ACCEPTED` or `REJECTED` with a summary in the account's language
+(`Löschen: "bleibt"`). A `deleteSuggestion` with the id withdraws one without a trace, gone from
+that list too; a rejected or accepted one stays in it.
+Google's reference has the default view mode drop suggestions for a reader with view access only –
+not measured, and such a reader cannot edit, so no index of theirs is ever used.
+
+`replace` – `replaceAllText` in edit mode – treats the two halves differently, measured the same day
+on those three suggestions:
+
+| `replace` | Count | Afterwards |
+|---|---|---|
+| `bleibt`, proposed for removal | 0 | untouched, still proposed for removal |
+| `drin`, proposed for insertion, with `innen` | 1 | `innen` is ordinary text; the paired `darin` stays proposed for removal, alone |
+| `Neuer`, the start of a proposed paragraph, with `Anderer` | 1 | `Anderer` is ordinary text; the rest of the paragraph stays proposed |
+| `innendarin`, across the pair | 0 | – |
+| `mit dr`, settled `mit ` and proposed `dr`, with `mit DR` | 1 | `DR` is ordinary text; `in` stays proposed |
+| `Zweiter Teil .`, as if the proposed `bleibt` between were gone | 0 | – |
+
+So text proposed for removal is never matched, nor matched across: it splits the text it sits in.
+And replacing anywhere in a proposed insertion, even part of it, turns what is replaced into an edit
+of your own, the rest of the suggestion left pending – without an error, on someone else's
+suggestion as on yours.
+
 ## Smart chips
 
 Settled on 2026-09-14 on the scratch sheet: `chipRuns` **read** with a token holding no Drive

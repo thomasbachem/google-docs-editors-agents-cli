@@ -207,6 +207,86 @@ check("index marks a truncated preview", "…'" in out, out.strip()[-30:])
 check("index does not mark a short one", "…" not in run(["gdocs", "index", "ID"])[0])
 check("index hints the last insert index", "insert at 18" in err, err.strip())
 
+
+# --- pending suggestions: marked in get, a row each in index -------------------------
+def run_(start, text, ins=None, dele=None):
+    """One text run at `start`, optionally a suggested insertion or deletion."""
+    tr = {"content": text}
+    if ins:
+        tr["suggestedInsertionIds"] = [ins]
+    if dele:
+        tr["suggestedDeletionIds"] = [dele]
+    return {"startIndex": start, "endIndex": start + len(text), "textRun": tr}
+
+
+def para_of(start, end, *elements, style="NORMAL_TEXT"):
+    return {"startIndex": start, "endIndex": end,
+            "paragraph": {"elements": list(elements), "paragraphStyle": {"namedStyleType": style}}}
+
+
+# The shape measured on the scratch document on 2026-12-05: "darin" -> "drin" as an
+# insertion and a deletion sharing one id, a suggested new paragraph, a suggested
+# deletion – plus an insertion split over two styled runs and one in a table cell.
+SUGGEST_DOC = {"title": "Vorschläge", "body": {"content": [
+    {"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
+    para_of(1, 30, run_(1, "Erster Absatz mit "), run_(19, "dr", ins="s.1"),
+            run_(21, "in", ins="s.1"), run_(23, "darin", dele="s.1"), run_(28, ".\n"),
+            style="HEADING_1"),
+    para_of(30, 44, run_(30, "Neuer Absatz.\n", ins="s.2")),
+    para_of(44, 67, run_(44, "Zweiter Absatz "), run_(59, "bleibt", dele="s.3"), run_(65, ".\n")),
+    {"startIndex": 67, "endIndex": 76, "table": {"tableRows": [{"tableCells": [
+        {"content": [para_of(69, 73, run_(69, "A1"), run_(71, "x", ins="s.4"), run_(72, "\n"))]},
+    ]}]}},
+]}}
+
+out, err = run(["gdocs", "get", "ID"], doc=SUGGEST_DOC)
+check("get marks a replacement as the insertion and the deletion it proposes",
+      out.startswith("Erster Absatz mit {++drin++}{--darin--}.\n"), repr(out[:60]))
+check("get marks a suggested paragraph with ¶ inside the marker, the break outside",
+      "\n{++Neuer Absatz.¶++}\nZweiter" in out, repr(out))
+check("get marks a suggested deletion", "Zweiter Absatz {--bleibt--}.\n" in out, repr(out))
+check("get marks a suggestion inside a table cell", out.endswith("A1{++x++}\n"), repr(out))
+check("get counts the pending suggestions once each on stderr",
+      "# 4 pending suggestion(s)" in err and "{++inserted++}" in err, repr(err))
+check("get stays silent on stderr when nothing is pending",
+      run(["gdocs", "get", "ID"])[1] == "")
+
+out, _ = run(["gdocs", "index", "ID"], doc=SUGGEST_DOC)
+rows = " | ".join(line.strip() for line in out.splitlines() if "suggested" in line)
+check("index keeps the paragraph as the indices count it, suggestions unmarked",
+      "'Erster Absatz mit drindarin.\\n'" in out and "{++" not in out, out.splitlines()[1])
+check("index gives one row per suggestion piece, a styled split merged",
+      "    19     23    suggested +  'drin'  s.1" in out, rows)
+check("index gives the replaced text its own row under the same id",
+      "    23     28    suggested -  'darin'  s.1" in out)
+check("index lists a suggested paragraph and a deletion too",
+      "suggested +  'Neuer Absatz.\\n'  s.2" in out and "suggested -  'bleibt'  s.3" in out)
+check("index reaches a suggestion inside a table cell",
+      "    71     72    suggested +  'x'  s.4" in out)
+
+out, _ = run(["gdocs", "info", "ID"], doc=SUGGEST_DOC)
+check("info's heading outline marks suggestions too", "{++drin++}{--darin--}" in out, out)
+
+check("mark wraps each line on its own, a suggested break as ¶",
+      gdocs.mark("A\nB\n", "+") == "{++A¶++}\n{++B¶++}\n", repr(gdocs.mark("A\nB\n", "+")))
+check("mark shows a lone suggested break as a marked ¶",
+      gdocs.mark("\n", "-") == "{--¶--}\n", repr(gdocs.mark("\n", "-")))
+check("mark leaves settled text alone", gdocs.mark("a\nb", "") == "a\nb")
+both = gdocs.suggestion({"textRun": {"content": "x", "suggestedInsertionIds": ["ins"],
+                                     "suggestedDeletionIds": ["del"]}})
+check("text one suggestion inserts and another would remove is marked removed, keeping both ids",
+      both == ("-", ("del", "ins")), str(both))
+shared = gdocs.suggestion({"textRun": {"content": "x", "suggestedInsertionIds": ["s"],
+                                       "suggestedDeletionIds": ["s"]}})
+check("an id both lists carry is given once", shared == ("-", ("s",)), str(shared))
+
+sdoc = gdocs.Document("ID", service=Docs(SUGGEST_DOC))
+check("Document.text() stays plain, as it was before suggestions were marked",
+      sdoc.text().startswith("Erster Absatz mit drindarin.\n"), repr(sdoc.text()[:40]))
+check("Document.text(marked=True) marks as get prints",
+      sdoc.text(marked=True).startswith("Erster Absatz mit {++drin++}"),
+      repr(sdoc.text(marked=True)[:40]))
+
 out, _ = run(["gdocs", "json", "ID"])
 check("json round-trips the document", json.loads(out)["title"] == "Testdoc")
 

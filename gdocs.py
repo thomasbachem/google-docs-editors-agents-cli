@@ -60,6 +60,17 @@ they wrote, already counted that way.
 `index` shortens each preview to 70 characters and marks the cut with …, so
 match on a line's beginning, never on the whole – `get` prints the full text.
 
+Pending suggestions – text proposed in suggesting mode, not yet accepted – count
+in every index, the suggested text and the text it would replace alike, measured.
+So `index` shows a paragraph as the indices count it, with a `suggested +` or
+`suggested -` row under it giving each suggestion's range and id. `get` marks
+them instead, as {++inserted++} and {--deleted--}, a suggested paragraph break as
+¶, and says on stderr that it did. `replace` never matches into or across text
+proposed for removal, and what it replaces inside a proposed insertion becomes
+ordinary text – the rest of that suggestion stays pending, and nothing errors
+(measured). Only suggested text is shown so: a suggested style change, or a
+suggested table row, gets neither a mark nor an `index` row.
+
 The body always ends in a newline that cannot be deleted or written past, so
 the highest usable insert index is one below the document's end index –
 `append` works that out for you. Text arrives exactly as given, so start it
@@ -105,6 +116,7 @@ chips – an `insertRichLink` through `batch` needs that too, measured.
 import json
 import re
 import sys
+from itertools import groupby
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
@@ -182,19 +194,89 @@ def element_text(e):
     return ""
 
 
-def text_of(content):
-    """Flatten structural elements to plain text, following tables and TOCs."""
-    out = []
+def each_paragraph(content):
+    """Every paragraph of `content` in reading order, into table cells and TOCs."""
     for el in content or []:
         if "paragraph" in el:
-            out.extend(element_text(e) for e in el["paragraph"].get("elements", []))
+            yield el
         elif "table" in el:
             for row in el["table"].get("tableRows", []):
                 for cell in row.get("tableCells", []):
-                    out.append(text_of(cell.get("content")))
+                    yield from each_paragraph(cell.get("content"))
         elif "tableOfContents" in el:
-            out.append(text_of(el["tableOfContents"].get("content")))
+            yield from each_paragraph(el["tableOfContents"].get("content"))
+
+
+def suggestion(e):
+    """Whether a paragraph element is pending suggested text, as ('+' or '-' or '', its ids).
+
+    The ids sit on the element's own object – textRun, person, richLink – measured
+    on a textRun. A replacement is an insertion run followed by a deletion run that
+    share one id.
+    """
+    inner = next((v for v in e.values() if isinstance(v, dict)), {})
+    deleted = tuple(inner.get("suggestedDeletionIds") or ())
+    inserted = tuple(i for i in inner.get("suggestedInsertionIds") or () if i not in deleted)
+    # Text one suggestion inserts and another proposes to remove carries both kinds –
+    # unmeasured whether Google sends that, but marking it removed and keeping every id
+    # means neither suggestion drops out of `index` or a cleanup working from it.
+    if deleted:
+        return "-", deleted + inserted
+    if inserted:
+        return "+", inserted
+    return "", ()
+
+
+# CriticMarkup, the plain-text convention for suggested edits.
+MARKS = {"+": ("{++", "++}"), "-": ("{--", "--}")}
+
+
+def mark(text, kind):
+    """`text` wrapped as a pending suggestion of that kind, or as it is when settled.
+
+    Each line is wrapped on its own, so the markers never straddle a line break. A
+    suggested paragraph break shows as ¶ inside them, the real break after.
+    """
+    if not kind:
+        return text
+    opener, closer = MARKS[kind]
+    *lines, tail = text.split("\n")
+    return "".join([f"{opener}{line}¶{closer}\n" for line in lines]
+                   + ([f"{opener}{tail}{closer}"] if tail else []))
+
+
+def text_of(content, marked=False):
+    """Flatten structural elements to plain text, following tables and TOCs.
+
+    Plain, the text runs pending suggestions together with what they would
+    replace – `drindarin` – as the indices count them. `marked` wraps them the
+    way `get` prints them instead: {++inserted++} and {--deleted--}.
+    """
+    out = []
+    for el in each_paragraph(content):
+        elements = el["paragraph"].get("elements", [])
+        if marked:
+            out.extend(mark("".join(map(element_text, group)), kind)
+                       for kind, group in groupby(elements, key=lambda e: suggestion(e)[0]))
+        else:
+            out.extend(map(element_text, elements))
     return "".join(out)
+
+
+def suggestions_in(content):
+    """Every pending suggestion in `content` as (start, end, '+' or '-', text, ids).
+
+    Adjacent runs of one suggestion – split by a style change, say – come back as
+    one span, so each row `index` prints is one piece of suggested text.
+    """
+    found = []
+    for el in each_paragraph(content):
+        for (kind, ids), group in groupby(el["paragraph"].get("elements", []), key=suggestion):
+            group = list(group)
+            if kind:
+                found.append((group[0].get("startIndex", 0), group[-1].get("endIndex", 0), kind,
+                              "".join(map(element_text, group)), ids))
+    return found
 
 
 def named_style(el):
@@ -275,24 +357,13 @@ def paragraphs_in(content):
     last piece.
     """
     found = []
-
-    def walk(content):
-        for el in content or []:
-            if "paragraph" in el:
-                pieces = [(OBJECT if any(kind in e for kind in API_OBJECTS) else element_text(e),
-                           e.get("startIndex", 0), "textRun" in e)
-                          for e in el["paragraph"].get("elements", [])]
-                if pieces and pieces[-1][2] and pieces[-1][0].endswith("\n"):
-                    pieces[-1] = (pieces[-1][0][:-1], pieces[-1][1], True)
-                found.append((el.get("startIndex", 0), el.get("endIndex", 0), pieces))
-            elif "table" in el:
-                for row in el["table"].get("tableRows", []):
-                    for cell in row.get("tableCells", []):
-                        walk(cell.get("content"))
-            elif "tableOfContents" in el:
-                walk(el["tableOfContents"].get("content"))
-
-    walk(content)
+    for el in each_paragraph(content):
+        pieces = [(OBJECT if any(kind in e for kind in API_OBJECTS) else element_text(e),
+                   e.get("startIndex", 0), "textRun" in e)
+                  for e in el["paragraph"].get("elements", [])]
+        if pieces and pieces[-1][2] and pieces[-1][0].endswith("\n"):
+            pieces[-1] = (pieces[-1][0][:-1], pieces[-1][1], True)
+        found.append((el.get("startIndex", 0), el.get("endIndex", 0), pieces))
     return found
 
 
@@ -439,9 +510,14 @@ class Document(gcomments.Threads):
         """The structural elements of the selected tab."""
         return pick_tab(self.raw(), self.tab)[2]
 
-    def text(self):
-        """The selected tab's text, tables and TOCs followed."""
-        return text_of(self.content())
+    def text(self, marked=False):
+        """The selected tab's text, tables and TOCs followed.
+
+        Plain by default, pending suggestions included as if accepted – the text
+        this method has always returned. `marked=True` gives it as `get` prints
+        it, with {++inserted++} and {--deleted--} around each pending suggestion.
+        """
+        return text_of(self.content(), marked)
 
     def end(self):
         """The index just past the final newline of the selected tab."""
@@ -620,11 +696,17 @@ def dispatch():
                 style = named_style(el)
                 if style == "TITLE" or style.startswith("HEADING"):
                     print(f"    {el.get('startIndex', 0):>6}  {style:<11} "
-                          f"{text_of([el]).strip()[:60]}")
+                          f"{text_of([el], marked=True).strip()[:60]}")
         print(f"  read as {account() or 'unknown account'}")
 
     elif cmd == "get":
-        sys.stdout.write(doc.text())
+        content = doc.content()
+        sys.stdout.write(text_of(content, marked=True))
+        pending = {i for *_, ids in suggestions_in(content) for i in ids}
+        if pending:
+            print(f"# {len(pending)} pending suggestion(s), marked {{++inserted++}} and "
+                  f"{{--deleted--}}, a suggested paragraph break as ¶ – `index` gives their "
+                  f"ranges and ids", file=sys.stderr)
 
     elif cmd == "index":
         content = doc.content()
@@ -638,6 +720,12 @@ def dispatch():
             shown = body[:70] + "…" if len(body) > 70 else body
             print(f"{el.get('startIndex', 0):>6} {el.get('endIndex', 0):>6}  {tag:<14} "
                   f"{shown!r}")
+            # The text above keeps every pending suggestion unmarked, since the indices
+            # count it all. A row each says which part is only suggested.
+            for start, end, sign, text, ids in suggestions_in([el]):
+                shown = text[:70] + "…" if len(text) > 70 else text
+                print(f"{start:>6} {end:>6}    {'suggested ' + sign:<12} {shown!r}  "
+                      f"{', '.join(ids)}")
         print(f"# end index {end_index(content)}, so insert at "
               f"{max(end_index(content) - 1, 1)} at the latest", file=sys.stderr)
 
