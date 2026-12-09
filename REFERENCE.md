@@ -445,7 +445,7 @@ All measured on the scratch sheet:
 
 | What | Convention | Example |
 |---|---|---|
-| Values | German | `"0,125"` — `"0.125"` becomes 125, `"0.5"` stays text |
+| Values | German | `"0,125"` — `"1.5"` becomes 1 May, `"0.125"` 125, `"0.5"` stays text |
 | Formula separators | German | `=IF(1<=12;0;5)` — with commas: `#ERROR!` |
 | **Number format patterns** | **US** | pattern `#,##0.0` displays 1234.5 as `1.234,5` |
 
@@ -456,6 +456,12 @@ a pattern is right exactly when it looks wrong.
 A comma-separated formula is not rejected outright either: the cell **keeps the formula** and
 evaluates to `#ERROR! "Formula parse error"`, so nothing looks broken until something reads the
 value.
+
+A dotted value string lands one of three ways, all silent (measured 2026-12-09). A valid day and
+month — `"1.5"`, `"12.5"`, `"31.12"` — becomes that date in the current year, takes a date format
+and **still shows as typed**, so the cell looks right. Three-digit groups — `"0.125"`, `"1.234"` —
+read as thousands. Everything else — `"3.14"`, `"2.75"`, `"1.13"`, `"0.5"`, `"1.50"`, `"-1.5"` —
+stays text.
 
 One pattern deserves its own warning: **`0.#` appends a bare separator on `de_DE`**, so 7 displays
 as `7,`. `#,##0.#` is no way around it — use an integer pattern.

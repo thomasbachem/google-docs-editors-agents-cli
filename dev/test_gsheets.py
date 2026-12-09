@@ -222,6 +222,11 @@ out, err = run(["gsheets", "update", "ID", "A1", '[["0.125"]]'])
 check("warns on a dotted decimal (de_DE)", "WARNING" in err and "0.125" in err)
 check("still writes after warning", any(c[0] == "values.update" for c in calls))
 
+# One dot between a valid day and month matches no exempt date pattern, yet lands as a date.
+_, err = run(["gsheets", "update", "ID", "A1", '[["1.5"]]'])
+check("warns on a dotted day and month, naming the date it becomes",
+      "'1.5'" in err and "becomes a date" in err, repr(err))
+
 _, err = run(["gsheets", "update", "ID", "A1", '[["0.125"]]'], locale="en_US")
 check("no warning on en_US", "WARNING" not in err)
 

@@ -96,8 +96,8 @@ In Sheets:
 - **Three conventions collide in one call** on a non-English sheet: values are written in
   the sheet's locale, formula arguments separate with `;`, and number-format patterns
   stay US whatever the locale. Pass decimals as JSON numbers, never as strings - on a
-  German sheet "0.125" parses as 125, in silence. `update` and `append` warn on two of
-  the three.
+  German sheet "0.125" parses as 125 and "1.5" as 1 May, in silence. `update` and
+  `append` warn on two of the three.
 - **`reset` is the destructive one.** It strips formatting, notes, validations, rich text
   and merges across a tab's whole grid, keeping only the values. `clear` empties cells
   and keeps formatting. Nothing here undoes either.

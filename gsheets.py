@@ -69,10 +69,11 @@ caller down. `create()` is a module function, since it has no sheet yet.
 
 Values are written with USER_ENTERED semantics, i.e. parsed the way typed input
 would be IN THE SHEET'S OWN LOCALE. On a de_DE sheet that means:
-  • Pass decimals as JSON numbers (0.125), not strings. The string "0.125"
-    parses as 125 – the dot is read as a thousands separator – and "0.5"
-    stays text, since that grouping is invalid. Both silent. As a string it
-    must be written German-style: "0,125".
+  • Pass decimals as JSON numbers (0.125), not strings. A dotted string lands
+    one of three ways, all silent: a valid day and month becomes this year's
+    date and still shows as typed ("1.5" is 1 May), three-digit groups read
+    as thousands ("0.125" is 125), and the rest stays text ("0.5", "3.14").
+    As a string it must be written German-style: "0,125".
   • Formulas separate arguments with ';' – "=SUM(B1;C1)". A comma is refused:
     the cell keeps the formula and evaluates to #ERROR! "Formula parse error",
     so nothing looks wrong until something reads the value. Function names
@@ -338,8 +339,9 @@ from gauth import (DryRun, RetryingRequest, ToolError, account, as_int, credenti
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-# "0.125", "1.234.567" – strings a non-English locale mis-parses (grouped
-# integer) or refuses to parse at all (left as text). Never the intended number.
+# "0.125", "1.234.567", "1.5" – strings a non-English locale mis-parses (a
+# grouped integer, or a date where they read as day and month) or refuses to
+# parse at all (left as text). Never the intended number.
 DOTTED_DECIMAL = re.compile(r"^-?\d+(\.\d+)+$")
 
 # "26.05.2023" – a correct de_DE date, not a broken decimal. Warning about these
@@ -883,10 +885,11 @@ def warn_locale(s, ref, values):
     if decimals:
         print(
             f"WARNING: sheet locale is {locale}, and {len(decimals)} value(s) are "
-            f"dotted-decimal strings ({sample_of(decimals)}). Neither lands as the number "
-            f"meant: the dot reads as a thousands separator (\"0.125\" -> 125) or, when the "
-            f"grouping is invalid, the cell stays text (\"0.5\"). Pass JSON numbers, or "
-            f"German strings (\"0,125\").",
+            f"dotted-decimal strings ({sample_of(decimals)}). None lands as the number meant "
+            f"(measured on de_DE): a valid day and month becomes a date that still shows as "
+            f"typed (\"1.5\" -> 1 May), three-digit groups read as thousands (\"0.125\" -> "
+            f"125), and the rest stays text (\"0.5\"). Pass JSON numbers, or German strings "
+            f"(\"0,125\").",
             file=sys.stderr,
         )
     if formulas:
