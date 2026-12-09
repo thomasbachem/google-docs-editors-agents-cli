@@ -1,6 +1,6 @@
 ---
 name: google-sheets-docs
-description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, and able to edit contents the Drive connector cannot. Use them too when an edit by another route has stalled."
+description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, and able to edit contents the Drive connector cannot. Use them too when an edit by another route has stalled."
 ---
 
 # Google Sheets and Docs through their APIs
@@ -82,6 +82,11 @@ Either command:
   a call which returned did what you meant.
 - **Leave the rest alone.** Preserve values, formulas, validation, styling and structure
   outside what was asked for, and say what you changed.
+- **Name a version before a change that is hard to undo by hand** - `name-version`, macOS
+  with Chrome only, and File > Version history restores it. A spreadsheet keeps 15 names
+  and a document 40, so spend one on a restructure rather than on every edit; each naming
+  prints the count. At the cap, ask before clearing a name - only a named version is safe
+  from being merged away.
 
 In Sheets:
 

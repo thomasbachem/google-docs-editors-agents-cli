@@ -42,6 +42,9 @@ Usage:
   gsheets reply   <sheet> <comment-id> <text> # answer a thread
   gsheets resolve <sheet> <comment-id> [text] # mark it resolved, optionally saying why
   gsheets reopen  <sheet> <comment-id> [text] # and back
+  gsheets versions <sheet>                    # list version history, names included (--json too)
+  gsheets name-version <sheet> <label>        # name the current version (--rev=<id> an
+                                              #   older one, and with "" clears it) – macOS only
 
 <sheet> may be a full docs.google.com URL or a bare spreadsheet id.
 --dry-run prints the request a writing command would send, and sends nothing.
@@ -124,6 +127,20 @@ so both warn when a range reaches into a merge without its top-left. Reply,
 resolve and reopen show straight away. Google also takes a second resolve on a
 resolved thread, stacking another status line in it, so `resolve` and `reopen`
 read the state first and send nothing when it is already so.
+
+Version history – the named versions under File > Version history, the ones you
+restore to. `versions` lists them with their revision ids and times, reading the
+editor's own endpoint over the token: no browser, any platform. `name-version`
+names the current version (or an older one with `--rev`, from the ids `versions`
+prints), and an empty label clears the name of the version `--rev` names – never
+the current one by default. Naming has no API – the editor does it from the
+browser's session – so `name-version` borrows the signed-in session of the Chrome
+profile signed in as the token's account, `Default` when none is (never Chrome
+Beta's), and runs on macOS only; elsewhere it says so. See REFERENCE.md
+("Version history") for what was measured, and AGENTS.md for why this one command
+reaches past the token. Caps: 15 named versions a spreadsheet, 40 a document –
+each naming prints the count in use, and spending the last one warns. A long
+history comes back in part, measured, and `versions` says from which revision.
 
 Several ranges in one call – the difference between one request and N against
 a quota that counts calls, not requests:
@@ -294,6 +311,7 @@ import sys
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gversions
 from gauth import (DryRun, RetryingRequest, ToolError, account, as_int, credentials,
                    http_error_message, load_json, network_failure, project, send,
                    split_flags)
@@ -1252,6 +1270,18 @@ class Client(gcomments.Threads):
             spreadsheetId=self.id, body={"requests": requests}), self.dry)
         return result.get("replies", [])
 
+    def versions(self):
+        """The version history, names included – one read over OAuth, any platform."""
+        return gversions.listing(gversions.oauth_session(), gversions.SHEETS, self.id)
+
+    def name_version(self, label, rev=None):
+        """Name the current version (or `rev`), or clear the name `rev` names with "".
+
+        macOS + Chrome only, since the editor's naming has no API – see
+        gversions.set_name() and gchrome.py.
+        """
+        return gversions.set_name(gversions.SHEETS, self.id, label, rev, self.dry)
+
 
 def create(title, service=None, dry=False):
     """Create a spreadsheet in the token account's Drive, returning its URL."""
@@ -1260,7 +1290,7 @@ def create(title, service=None, dry=False):
 
 
 def dispatch():
-    values, flags, argv = split_flags(sys.argv, ("fields", "count"),
+    values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev"),
                                       ("--dry-run", "--json", "--duplicates", "--sizes",
                                        "--row-numbers", "--all"))
     if values["fields"] == "":
@@ -1272,9 +1302,9 @@ def dispatch():
         sys.exit(2)
 
     cmd = argv[1]
-    if "--json" in flags and cmd not in ("objects", "comments"):
-        raise ToolError("--json applies to `objects` and `comments` – for values, `json` is "
-                        "its own command")
+    if "--json" in flags and cmd not in ("objects", "comments", "versions"):
+        raise ToolError("--json applies to `objects`, `comments` and `versions` – for values, "
+                        "`json` is its own command")
     if "--all" in flags and cmd != "comments":
         raise ToolError("--all applies to `comments`")
     if "--sizes" in flags and cmd != "reset":
@@ -1285,6 +1315,8 @@ def dispatch():
         raise ToolError("--count= applies to `insert-rows`")
     if values["fields"] is not None and cmd != "cells":
         raise ToolError("--fields= applies to `cells`")
+    if values["rev"] is not None and cmd != "name-version":
+        raise ToolError("--rev= applies to `name-version` – `versions` lists the revision ids")
     if "--duplicates" in flags:
         if cmd != "objects":
             raise ToolError("--duplicates applies to `objects`, which is what finds them")
@@ -1307,7 +1339,8 @@ def dispatch():
     needed = {"cells": 1, "link": 2, "update": 2, "append": 2, "clear": 1,
               "delete-rows": 3, "batch": 1, "update-many": 1, "reset": 1,
               "insert-rows": 2, "group-rows": 3, "ungroup-rows": 3,
-              "note": 2, "note-many": 1, "comment": 2, **gcomments.NEEDED}.get(cmd, 0)
+              "note": 2, "note-many": 1, "comment": 2, "name-version": 1,
+              **gcomments.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <sheet>, got "
                         f"{len(args)} – run `gsheets` for usage")
@@ -1480,6 +1513,16 @@ def dispatch():
         made = sheet.comment(args[0], " ".join(args[1:]))
         print(f"commented on {quoted_tab(made['tab'])}!{made['cell']}  id={made['id']}"
               + (f"  (the cell reads {made['quoted']!r})" if made["quoted"] else ""))
+
+    elif cmd == "versions":
+        gversions.print_versions(sheet.versions(), "--json" in flags)
+
+    elif cmd == "name-version":
+        line, warning = gversions.outcome(
+            gversions.SHEETS, *sheet.name_version(" ".join(args), rev=values["rev"]))
+        print(line)
+        if warning:
+            print(warning, file=sys.stderr)
 
     elif cmd in gcomments.COMMANDS:
         gcomments.run_command(cmd, sheet, args, flags, comment_lines)

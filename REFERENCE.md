@@ -304,6 +304,71 @@ Every written chip showed the file's title. The 403 names all three scopes as ac
 `drive.file` passing the first column proves nothing about a file the app never touched – hence
 `drive.readonly`.
 
+## Version history
+
+The named versions under File > Version history – the ones you restore to – have no API. Measured
+on 2026-12-05 on both scratch surfaces with the full-drive token:
+
+- The Drive v3 `Revision` resource carries no name field (checked against the bundled discovery
+  doc). `revisions.update` with `keepForever: true` on a native Sheet answers 200 and is silently
+  ignored: a re-read shows no `keepForever`. `revisions.list` works and every revision exports as
+  XLSX via `exportLinks`, but Drive's own history is coarser than the editor's and names nothing.
+- Apps Script has no method either; its Advanced Drive service is the same API.
+
+So `versions` and `name-version` use the editor's own undocumented endpoints instead – no contract,
+and a changed response is surfaced as a refusal, not a traceback. Captured from the editor's network
+traffic and exercised from the CLI:
+
+| Endpoint | Shape | Over OAuth | Over Chrome's cookies |
+|---|---|---|---|
+| `GET …/revisions/tiles?id=<id>&start=1&revisionBatchSize=1500&showDetailedRevisions=false&loadType=0` | `)]}'`-prefixed JSON, `tileInfo[]` of `{end` (= Drive revision id)`, endMillis, name?}` | **works** – Sheets with `spreadsheets`, Docs with `documents`+`spreadsheets` (`documents` alone gave 401) | needs the page token too (400 without) |
+| `POST …/createnamedrevision` · `renamenamedrevision` · `deletenamedrevision` (form `id`, `rev`, `name`) | `token=` from the edit page's `"info_params":{"token":…}`; answers `)]}'`-prefixed on success | **403 "Zugriff verweigert"**, with or without the token | **works** – 200, the name lands |
+
+So listing reads over the token and runs anywhere; naming has to borrow the browser's own session.
+Measured the same day: the read sees exactly the named versions the editor shows, writing to the
+head revision or any older one (`--rev`), and create / rename / delete all behave – on the Sheet and
+the Document alike, the endpoints identical bar the `/spreadsheets/` vs `/document/` path. Google's
+help gives the caps: 15 named versions a spreadsheet, 40 a document, and naming keeps a version from
+being merged away. Measured on the Sheet: with 15 named, a 16th `createnamedrevision` answers 403
+with an HTML error page that names no cause – the status the refused OAuth write above gets too.
+So `name-version` refuses a new name at the cap itself, before sending, and says why. Clearing a
+name at the cap works (measured); a rename adds no name either, so it is let through. The
+Document's cap is unmeasured, since its scratch history holds only 8 versions.
+
+A long history comes back in part. On a spreadsheet of 1,547 revisions, the reply's `firstRev`
+was 368, 488, 758, 838, 888 and 1,047 across reads on 2026-12-09, with no order to it by batch
+size – while the current revision and every name came back each time, and the scratch sheet's
+336 revisions always came whole, from revision 1. So `versions` says when `firstRev` is past 1,
+and the cap count can miss a name further back – which is why a 403 on the write names the cap.
+
+The cap is closer than it looks: an agent naming a checkpoint before each step filled a working
+spreadsheet's 15 in four days. So every naming prints the count in use (`(14 of 15 names used)`),
+spending the last one warns on stderr, and both that warning and the refusal say to ask whoever set
+a name before clearing it – only a named version is kept from being merged away.
+
+The cookie route (`gchrome.py`, macOS + Chrome only) reads Chrome's `Cookies` store read-only and
+immutable, decrypts the `v10`/`v11` values with the key from the login Keychain – PBKDF2-HMAC-SHA1
+(password, `saltysalt`, 1003, 16) into AES-128-CBC, IV sixteen spaces, PKCS7 stripped, a 32-byte
+domain-hash prefix dropped when the plaintext is not UTF-8 – and sends them with the edit page's
+session token. The Default profile's google.com cookies were all `v10` (standard macOS OSCrypt, not
+app-bound `v20`, which would not decrypt outside Chrome). Each cookie keeps the host and path Chrome
+stores it under, and an expired or partitioned one is left out, as the browser would. Google sets
+`OSID` on some twenty of its hosts, each value good only there. A first version flattened the
+cookies to one value per name, so Docs got whichever host had refreshed its `OSID` last – on
+2026-12-09 admin.google.com's, which sent the edit page through sign-in to
+`accounts.google.com/CookieMismatch` (measured). The day before it had worked, because the Docs
+cookie was then the newest. With the Docs `OSID` withheld, as if it had lapsed, the edit page goes
+through sign-in and back with a fresh one and the token, so a stale one recovers by itself
+(measured the same day). Nothing is written to disk; the cookies are read fresh each run and kept in
+memory. This is the one place these tools reach past the OAuth token, which is why it is one small,
+auditable file and why AGENTS.md carves it out by name.
+
+Which profile is borrowed comes from Chrome's `Local State`, whose `profile.info_cache` records each
+profile folder's account as `user_name`: the one matching the token's account, else `Default`. The
+field was set on a profile signed in without sync too – `is_consented_primary_account` false on
+Chrome Beta's (measured 2026-12-09). Reading a profile other than `Default` is unmeasured, as this
+Mac's Chrome has no other; if its cookies did not decrypt, the key refusal above would say so.
+
 ## Three locale conventions in one call
 
 A `de_DE` workbook runs three different conventions at once, and two of them point opposite ways.
@@ -472,11 +537,14 @@ sheet.cells("Tab!A1:C9", fields="sheets.data.rowData.values(effectiveValue)")
 sheet.notes({"Tab!B7": "Prüfen", "Tab!C9": ""})  # several notes in one call, "" clears
 sheet.comments()                           # every thread, with its tab and cell
 sheet.comment("Tab!B7", "Bitte prüfen")    # a thread of its own on one cell
+sheet.versions()                           # the version history, names included (OAuth, anywhere)
+sheet.name_version("Vor dem Umbau")        # name the current version (macOS + Chrome; "", rev= clears)
 
 doc = Document(url_or_id, tab="t.0")
 doc.append("Text")
 doc.comments()                             # every thread, with its tab, index range and text
 doc.comment(19, 27, "Quelle?")             # a thread on [19, 27) of the tab
+doc.versions()                             # the version history, names included (OAuth, anywhere)
 ```
 
 Importing is not enough on its own: the interpreter running your script has to be

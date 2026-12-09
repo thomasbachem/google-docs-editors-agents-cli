@@ -17,6 +17,8 @@ and worth reading before you add a flag.
 | `gsheets.py`, `gdocs.py` | the two CLIs |
 | `gauth.py` | shared token handling, flag parsing, retries, error formatting, the IPv6/IPv4 race |
 | `gcomments.py` | the comment threads both share – each CLI places them by their anchors, on a cell or an index range |
+| `gversions.py` | the version history both share – the tiles read over OAuth, the naming over Chrome's session |
+| `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |
 | `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
 | `scratch.local` | your own scratch surface ids, untracked – see **Leave the scratch surfaces empty** |
@@ -84,6 +86,23 @@ to one made in the editor. So the token asks for `drive.readonly` (decided 2026-
 No command deletes, moves, renames or shares a file. Keep that a promise of the code, whatever the
 token allows – a command that does any of those is a decision for the maintainer, not a feature to
 slip in.
+
+## Version naming reaches past the token
+
+Every command rides on the OAuth token except one. Naming a version in the editor's history has no
+API at all (REFERENCE.md, "Version history"): the editor does it from the browser's own signed-in
+session, and the API's `keepForever` is silently ignored on a native Sheet. So `name-version`
+borrows Chrome's session – it reads the cookie store and reaches an undocumented editor endpoint –
+which is the one place these tools step outside the token. That code lives wholly in `gchrome.py`,
+kept to one small, auditable file for exactly that reason, and it runs on macOS with Chrome only;
+everywhere else `name-version` refuses with the reason. Listing (`versions`) stays on the token and
+runs anywhere.
+
+This does not loosen the promise above. Naming a version neither deletes, moves, renames nor shares
+a file – a version label is not the file, and clearing a name leaves every byte of content and
+every version in place. The feature is additive; only its mechanism is off the token, which is why
+it is documented in the open rather than hidden. Extending it to another destructive or sharing
+power would still be the maintainer's decision, not a feature to slip in.
 
 ## Run the suite
 

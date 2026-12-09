@@ -49,6 +49,34 @@ What no connector gives you is any of this, and it is why the commands exist:
 
 Where both exist they compose: the connector's search finds the file, these edit it.
 
+## Version history
+
+Before a structural rebuild, leave a checkpoint you can restore to:
+
+- `gsheets versions <sheet>` / `gdocs versions <doc>` list the version history with its names.
+- `gsheets name-version <sheet> <label>` names the current version, and `--rev=<id>` an older
+  one, from the ids `versions` prints – `--rev=<id> ""` clears that version's name, and each
+  cleared or replaced label is printed, so it can be put back. `gdocs` is the same.
+
+Naming is the one thing here with no official API. The editor does it from the browser's own
+session, and Drive's `keepForever` is silently ignored on a native Sheet (both measured – see
+`REFERENCE.md`). So `name-version` borrows Chrome's signed-in session: it reads Chrome's cookie
+store and calls an undocumented editor endpoint. That means it runs **on macOS, with Chrome signed in to the
+account that owns the file** – the profile Chrome records as signed in to the token's account,
+else its first one (`Default`), and never Chrome Beta's. Everywhere else it says so and does
+nothing. Listing reads over the token and runs
+anywhere.
+
+Two things worth knowing. It reaches past the OAuth token every other command stays within, which is
+why that code is one small, auditable file (`gchrome.py`) and why `AGENTS.md` carves it out by name;
+cookies are read fresh each run, decrypted in memory and never written to disk. And it only ever
+adds or removes a version label – no content is touched, and clearing a name leaves every version in
+place. The endpoint is undocumented, so a change on Google's side ends in a plain error, not a wrong
+write. Caps are Google's: 15 named versions a spreadsheet, 40 a document. Every naming prints how
+many are in use, and spending the last one warns. At the cap the editor's refusal is a bare 403, so
+`name-version` refuses a new name itself – and says to ask whoever set a name before clearing it,
+since only a named version is safe from being merged away.
+
 ## Setup
 
 Steps 1 and 2 are browser work in your own Google account, once per account – a second machine

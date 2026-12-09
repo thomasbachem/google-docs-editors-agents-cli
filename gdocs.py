@@ -22,6 +22,9 @@ Usage:
   gdocs reply   <doc> <comment-id> <text>     # answer a thread
   gdocs resolve <doc> <comment-id> [text]     # mark it resolved, optionally saying why
   gdocs reopen  <doc> <comment-id> [text]     # and back
+  gdocs versions <doc>                        # list version history, names included (--json too)
+  gdocs name-version <doc> <label>            # name the current version (--rev=<id> an
+                                              #   older one, and with "" clears it) – macOS only
 
 Without a subprocess – every command is a `Document` method:
 
@@ -107,6 +110,20 @@ the Docs pane heads it "original content deleted".
 Docs interface as if made by hand. An empty range is refused, since Google
 widens it to the word around it, measured.
 
+Version history – the named versions under File > Version history, the ones you
+restore to. `versions` lists them with their revision ids and times, reading the
+editor's own endpoint over the token: no browser, any platform. `name-version`
+names the current version (or an older one with `--rev`, from the ids `versions`
+prints), and an empty label clears the name of the version `--rev` names – never
+the current one by default. Naming has no API – the editor does it from the
+browser's session – so `name-version` borrows the signed-in session of the Chrome
+profile signed in as the token's account, `Default` when none is (never Chrome
+Beta's), and runs on macOS only; elsewhere it says so. See REFERENCE.md
+("Version history") for what was measured, and AGENTS.md for why this one command
+reaches past the token. Caps: 40 named versions a document, 15 a spreadsheet –
+each naming prints the count in use, and spending the last one warns. A long
+history comes back in part, measured, and `versions` says from which revision.
+
 There is no Markdown or HTML import: text goes in plain and structure is
 applied afterwards with `style`/`format`. A converting Drive upload could do it
 in one step and is not built. The shared token reads Drive, read-only, for file
@@ -120,6 +137,7 @@ from itertools import groupby
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gversions
 from gauth import (DOCS_SCOPE, DryRun, RetryingRequest, ToolError, account, as_int,
                    credentials, http_error_message, load_json, network_failure, project,
                    require_scope, send, split_flags)
@@ -614,6 +632,18 @@ class Document(gcomments.Threads):
                 "placement": "text",
                 "passage": made["quoted"], **made}
 
+    def versions(self):
+        """The version history, names included – one read over OAuth, any platform."""
+        return gversions.listing(gversions.oauth_session(), gversions.DOCS, self.id)
+
+    def name_version(self, label, rev=None):
+        """Name the current version (or `rev`), or clear the name `rev` names with "".
+
+        macOS + Chrome only, since the editor's naming has no API – see
+        gversions.set_name() and gchrome.py.
+        """
+        return gversions.set_name(gversions.DOCS, self.id, label, rev, self.dry)
+
     def _thread_read(self, fields=None):
         """The document read with its threads, every tab's content unless `fields` narrows it."""
         # Comments come only with inline suggestions requested too – the API
@@ -631,7 +661,7 @@ def create(title, service=None, dry=False):
 
 
 def dispatch():
-    values, flags, argv = split_flags(sys.argv, ("tab",), ("--dry-run", "--json", "--all"))
+    values, flags, argv = split_flags(sys.argv, ("tab", "rev"), ("--dry-run", "--json", "--all"))
     if values["tab"] == "":
         # An unset shell variable expands to nothing, and silently writing to
         # the first tab is the wrong answer to --tab=$TAB
@@ -652,9 +682,13 @@ def dispatch():
     if tab and cmd in gcomments.COMMANDS:
         raise ToolError(f"--tab= does not apply to `{cmd}` – a thread belongs to the whole "
                         f"document, and `comments` names the tab each one is in")
-    if "--json" in flags and cmd != "comments":
-        raise ToolError("--json applies to `comments` – for the document, `json` is its own "
-                        "command")
+    if tab and cmd in ("versions", "name-version"):
+        raise ToolError(f"--tab= does not apply to `{cmd}` – a version is of the whole document")
+    if values["rev"] is not None and cmd != "name-version":
+        raise ToolError("--rev= applies to `name-version` – `versions` lists the revision ids")
+    if "--json" in flags and cmd not in ("comments", "versions"):
+        raise ToolError("--json applies to `comments` and `versions` – for the document, `json` "
+                        "is its own command")
     if "--all" in flags and cmd != "comments":
         raise ToolError("--all applies to `comments`")
 
@@ -671,7 +705,7 @@ def dispatch():
 
     args = argv[3:]
     needed = {"append": 1, "insert": 2, "replace": 2, "delete": 2,
-              "style": 3, "format": 3, "batch": 1, "comment": 3,
+              "style": 3, "format": 3, "batch": 1, "comment": 3, "name-version": 1,
               **gcomments.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <doc>, got "
@@ -765,6 +799,16 @@ def dispatch():
         made = doc.comment(start, end, " ".join(args[2:]))
         print(f"commented on [{start}, {end})  id={made['id']}"
               + (f"  on {made['quoted']!r}" if made["quoted"] else ""))
+
+    elif cmd == "versions":
+        gversions.print_versions(doc.versions(), "--json" in flags)
+
+    elif cmd == "name-version":
+        line, warning = gversions.outcome(
+            gversions.DOCS, *doc.name_version(" ".join(args), rev=values["rev"]))
+        print(line)
+        if warning:
+            print(warning, file=sys.stderr)
 
     elif cmd in gcomments.COMMANDS:
         gcomments.run_command(cmd, doc, args, flags, comment_lines)
