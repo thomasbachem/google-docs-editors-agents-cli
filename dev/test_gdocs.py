@@ -287,6 +287,119 @@ check("Document.text(marked=True) marks as get prints",
       sdoc.text(marked=True).startswith("Erster Absatz mit {++drin++}"),
       repr(sdoc.text(marked=True)[:40]))
 
+# --suggest: each text-writing command proposes its change instead of making it.
+SUGGESTING = {"writeMode": "SUGGEST"}
+for argv in (["gdocs", "append", "--suggest", "ID", "Neu"],
+             ["gdocs", "insert", "--suggest", "ID", "1", "Neu"],
+             ["gdocs", "replace", "--suggest", "ID", "alt", "neu"],
+             ["gdocs", "delete", "--suggest", "ID", "1", "3"],
+             ["gdocs", "batch", "--suggest", "ID",
+              '[{"insertText": {"location": {"index": 1}, "text": "x"}}]']):
+    out, _ = run(argv)
+    bodies = [kw["body"] for name, kw in calls if name == "batchUpdate"]
+    check(f"{argv[1]} --suggest sends its change as a suggestion"
+          + (", and says it is pending" if argv[1] != "batch" else ""),
+          len(bodies) == 1 and bodies[0].get("writeControl") == SUGGESTING
+          and (argv[1] == "batch" or "suggested, pending its acceptance" in out),
+          f"{bodies[0].get('writeControl') if bodies else None} {out.strip()[:60]!r}")
+
+out, _ = run(["gdocs", "append", "ID", "Neu"])
+bodies = [kw["body"] for name, kw in calls if name == "batchUpdate"]
+check("without --suggest a write is an edit, with no writeControl and no pending note",
+      bodies and "writeControl" not in bodies[0] and "pending" not in out, out.strip())
+
+for argv in (["gdocs", "format", "--suggest", "ID", "1", "3", '{"bold":true}'],
+             ["gdocs", "style", "--suggest", "ID", "1", "3", "HEADING_1"],
+             ["gdocs", "comment", "--suggest", "ID", "1", "3", "Text"],
+             ["gdocs", "get", "--suggest", "ID"]):
+    run(argv)
+    check(f"--suggest on {argv[1]} is refused, naming where it applies, before any call",
+          isinstance(LAST_EXIT, str) and "--suggest applies to" in LAST_EXIT
+          and "`replace`" in LAST_EXIT and not calls, str(LAST_EXIT)[:70])
+
+out, _ = run(["gdocs", "replace", "--suggest", "--dry-run", "ID", "alt", "neu"])
+check("--dry-run shows the suggestion's writeControl in the request it would send",
+      json.loads(out)["body"].get("writeControl") == SUGGESTING and not any(
+          name == "batchUpdate" and "replies" in kw for name, kw in calls), out[:80])
+
+# In-process, `suggest` covers every write the Document sends – style included.
+calls.clear()
+gdocs.Document("ID", service=Docs(TAB_DOC), suggest=True).style(1, 3, "HEADING_1")
+check("Document(suggest=True) suggests every write it sends, a style too",
+      [kw["body"].get("writeControl") for name, kw in calls if name == "batchUpdate"]
+      == [SUGGESTING], str(calls[-1:]))
+
+# A settle or a thread is no edit to propose: from a suggesting Document it still goes out plain.
+calls.clear()
+suggesting = gdocs.Document("ID", service=Docs({**TAB_DOC, "suggestions": [
+    {"suggestionId": "s.open", "status": "OPEN"}]}), suggest=True)
+suggesting.accept("s.open")
+suggesting.batch([{"insertText": {"location": {"index": 1}, "text": "x"}},
+                  {"acceptSuggestion": {"suggestionId": "s.open"}}])
+check("a suggesting Document sends a settle plainly, and a write mixing in an edit as a suggestion",
+      [kw["body"].get("writeControl") for name, kw in calls if name == "batchUpdate"]
+      == [None, SUGGESTING], str([kw["body"].get("writeControl") for name, kw in calls
+                                   if name == "batchUpdate"]))
+
+# Settling: only an open suggestion, since Google rewrites a settled one's record in silence.
+SETTLED_DOC = {**TAB_DOC, "suggestions": [
+    {"suggestionId": "s.open", "status": "OPEN"}, {"suggestionId": "s.other", "status": "OPEN"},
+    {"suggestionId": "s.done", "status": "ACCEPTED"}, {"suggestionId": "s.gone", "status": "REJECTED"}]}
+
+
+def settled(argv):
+    """Run a command against SETTLED_DOC: (stdout, the batchUpdate bodies, the suggestion reads)."""
+    out, _ = run(argv, doc=SETTLED_DOC)
+    writes = [kw["body"] for name, kw in calls if name == "batchUpdate"]
+    reads = [kw for name, kw in calls if name == "get" and "suggestions(" in kw.get("fields", "")]
+    return out, writes, reads
+
+
+for cmd, kind, verb in (("accept", "acceptSuggestion", "accepted"),
+                        ("reject", "rejectSuggestion", "rejected"),
+                        ("withdraw", "deleteSuggestion", "withdrew")):
+    out, writes, reads = settled(["gdocs", cmd, "ID", "s.open", "s.other"])
+    check(f"{cmd} settles open suggestions in one write after one small read, and counts them",
+          len(reads) == 1 and len(writes) == 1
+          and writes[0]["requests"] == [{kind: {"suggestionId": "s.open"}},
+                                        {kind: {"suggestionId": "s.other"}}]
+          and out.strip() == f"{verb} 2 suggestion(s)", f"{out.strip()!r} {len(reads)} read(s)")
+
+for ids, says in ((["s.open", "s.done"], "s.done is ACCEPTED"), (["s.gone"], "s.gone is REJECTED"),
+                  (["s.nowhere"], "s.nowhere is not on this document")):
+    _, writes, _ = settled(["gdocs", "accept", "ID", *ids])
+    check(f"accepting {ids[-1]} is refused, naming what it is, and nothing is settled",
+          isinstance(LAST_EXIT, str) and says in LAST_EXIT and "only an open suggestion" in LAST_EXIT
+          and not writes, str(LAST_EXIT)[:80])
+
+_, writes, _ = settled(["gdocs", "batch", "ID",
+                        '[{"rejectSuggestion": {"suggestionId": "s.done"}}]'])
+check("batch is held to the same check – the raw route settles nothing already settled",
+      isinstance(LAST_EXIT, str) and "s.done is ACCEPTED" in LAST_EXIT and not writes,
+      str(LAST_EXIT)[:70])
+for argv, why in ((["gdocs", "accept", "ID", "s.open", "s.open"], "the same id given twice"),
+                  (["gdocs", "batch", "ID", '[{"acceptSuggestion": {"suggestionId": "s.open"}}, '
+                                            '{"rejectSuggestion": {"suggestionId": "s.open"}}]'],
+                   "an accept and a reject of one id")):
+    _, writes, _ = settled(argv)
+    check(f"one write settling a suggestion twice – {why} – is refused, since the status is "
+          f"read once before it", isinstance(LAST_EXIT, str) and "settled twice" in LAST_EXIT
+          and not writes, str(LAST_EXIT)[:70])
+
+_, writes, reads = settled(["gdocs", "batch", "ID",
+                            '[{"insertText": {"location": {"index": 1}, "text": "x"}}]'])
+check("a batch that settles nothing costs no suggestion read", writes and not reads,
+      f"{len(reads)} read(s)")
+
+run(["gdocs", "accept", "--tab=t.1", "ID", "s.open"], doc=SETTLED_DOC)
+check("--tab is refused on accept – a suggestion's id is the whole document's",
+      isinstance(LAST_EXIT, str) and "whole document's" in LAST_EXIT and not calls,
+      str(LAST_EXIT)[:70])
+run(["gdocs", "withdraw", "ID"], doc=SETTLED_DOC)
+check("withdraw without an id is refused before any call",
+      isinstance(LAST_EXIT, str) and "expected 1 argument" in LAST_EXIT and not calls,
+      str(LAST_EXIT)[:70])
+
 out, _ = run(["gdocs", "json", "ID"])
 check("json round-trips the document", json.loads(out)["title"] == "Testdoc")
 

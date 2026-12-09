@@ -7,7 +7,8 @@ task, and none of them exists through the API. These are the API.
 
 - `gsheets` – create, read and edit spreadsheets, export a tab as PDF or PNG for a look, and read,
   start and answer their comments
-- `gdocs` – create, read and edit documents, and read, start and answer their comments
+- `gdocs` – create, read and edit documents, or propose the edits as suggestions, and read, start
+  and answer their comments
 
 Two of the Google Docs editors, over their official APIs, sharing one OAuth client and one token –
 several ranges per call against a quota that counts calls, and every trap in the docs measured

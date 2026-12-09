@@ -16,6 +16,9 @@ Usage:
   gdocs format  <doc> <start> <end> <json>    # text style, e.g. '{"bold":true}' or
                                               #   '{"link":{"url":"https://…"}}'
   gdocs batch   <doc> <json>                  # raw batchUpdate requests (escape hatch)
+  gdocs accept  <doc> <id> [<id> …]           # accept pending suggestions, ids from `index`
+  gdocs reject  <doc> <id> [<id> …]           # reject them
+  gdocs withdraw <doc> <id> [<id> …]          # withdraw your own, leaving no trace
   gdocs comments <doc>                        # open comment threads, each with its text
                                               #   and index range (--all adds resolved, --json)
   gdocs comment <doc> <start> <end> <text>    # start a thread on that range
@@ -73,6 +76,17 @@ proposed for removal, and what it replaces inside a proposed insertion becomes
 ordinary text – the rest of that suggestion stays pending, and nothing errors
 (measured). Only suggested text is shown so: a suggested style change, or a
 suggested table row, gets neither a mark nor an `index` row.
+
+--suggest makes append, insert, replace and delete propose their change instead
+of making it – a suggestion the document's editors accept or reject, as `get`
+and `index` then show (measured, each arrives as one). batch takes it too, and
+Google refuses a request it cannot suggest, a named range say, rather than
+apply it as an edit (measured). accept, reject and withdraw settle one by the id
+`index` gives – an open one only: Google takes a second settle without an error
+and rewrites the record, a rejected suggestion accepted turning ACCEPTED though
+its text stays gone (measured). So every write that settles one, batch's too,
+checks first that it is still open. Someone else's suggestion is theirs to
+settle unless you are asked.
 
 The body always ends in a newline that cannot be deleted or written past, so
 the highest usable insert index is one below the document's end index –
@@ -250,6 +264,17 @@ def suggestion(e):
 
 # CriticMarkup, the plain-text convention for suggested edits.
 MARKS = {"+": ("{++", "++}"), "-": ("{--", "--}")}
+
+# The commands --suggest applies to: the ones that write text, whose suggestions `get` marks and
+# `index` lists. Measured: an insert, a delete and a replace each arrive as a suggestion.
+SUGGESTABLE = ("append", "insert", "replace", "delete", "batch")
+
+# The requests that settle a suggestion, each by its id, and the commands that send them.
+SETTLING = ("acceptSuggestion", "rejectSuggestion", "deleteSuggestion")
+SETTLE_COMMANDS = {"accept": "accepted", "reject": "rejected", "withdraw": "withdrew"}
+
+# What a suggesting Document still sends plainly: settles and comment threads, no edits of text.
+NEVER_SUGGESTED = SETTLING + ("insertComment", "addCommentReply", "deleteComment")
 
 
 def mark(text, kind):
@@ -500,16 +525,36 @@ class Document(gcomments.Threads):
         doc.replace("alt", "neu")
 
     Methods return data and raise ToolError on a refusal; nothing here prints
-    or exits. `tab` scopes every call to one tab, as --tab does.
+    or exits. `tab` scopes every call to one tab, as --tab does. `suggest`
+    makes every edit a suggestion, as --suggest does, and Google refuses a
+    request it cannot suggest rather than applying it as an edit (measured);
+    settling a suggestion or writing a comment still goes out plain.
     """
 
-    def __init__(self, doc, service=None, tab="", dry=False):
+    def __init__(self, doc, service=None, tab="", dry=False, suggest=False):
         self.id = doc_id(doc)
         if not self.id:
             raise ToolError("no document id given – pass a docs.google.com URL or a bare id")
         self.service = service or api()
         self.tab = tab
         self.dry = dry
+        self.suggest = suggest
+
+    def _update(self, requests):
+        """One documents.batchUpdate, sent as a suggestion when this Document suggests.
+
+        A request that settles a suggestion goes out only for one still open. Google
+        takes a second settle without an error and rewrites the record: a rejected
+        one accepted turns ACCEPTED though its text stays gone, an accepted one
+        withdrawn drops out of the list (both measured). One small read decides it.
+        """
+        self._require_open(requests)
+        body = {"requests": requests}
+        # A thread or a settle is no edit to propose, so a write of nothing else goes out
+        # plain even from a suggesting Document – accept() on one has to accept.
+        if self.suggest and not all(next(iter(r), None) in NEVER_SUGGESTED for r in requests):
+            body["writeControl"] = {"writeMode": "SUGGEST"}
+        return send(self.service.batchUpdate(documentId=self.id, body=body), self.dry)
 
     def api(self):
         """The service this drives, for anything these methods do not cover.
@@ -549,9 +594,7 @@ class Document(gcomments.Threads):
         return self.insert(max(self.end() - 1, 1), text)
 
     def insert(self, at, text):
-        send(self.service.batchUpdate(documentId=self.id, body={"requests": [
-            {"insertText": {"location": location(at, self.tab), "text": text}}
-        ]}), self.dry)
+        self._update([{"insertText": {"location": location(at, self.tab), "text": text}}])
         return at, at + utf16_len(text)
 
     def replace(self, find, new):
@@ -562,25 +605,20 @@ class Document(gcomments.Threads):
         }}
         if self.tab:
             req["replaceAllText"]["tabsCriteria"] = {"tabIds": [self.tab]}
-        result = send(self.service.batchUpdate(
-            documentId=self.id, body={"requests": [req]}), self.dry)
+        result = self._update([req])
         return (result.get("replies") or [{}])[0].get(
             "replaceAllText", {}).get("occurrencesChanged", 0)
 
     def delete(self, start, end):
-        send(self.service.batchUpdate(documentId=self.id, body={"requests": [
-            {"deleteContentRange": {"range": span(start, end, self.tab)}}
-        ]}), self.dry)
+        self._update([{"deleteContentRange": {"range": span(start, end, self.tab)}}])
 
     def style(self, start, end, named):
         """Set a paragraph's named style – TITLE, HEADING_1 … NORMAL_TEXT."""
-        send(self.service.batchUpdate(documentId=self.id, body={"requests": [
-            {"updateParagraphStyle": {
-                "range": span(start, end, self.tab),
-                "paragraphStyle": {"namedStyleType": named},
-                "fields": "namedStyleType",
-            }}
-        ]}), self.dry)
+        self._update([{"updateParagraphStyle": {
+            "range": span(start, end, self.tab),
+            "paragraphStyle": {"namedStyleType": named},
+            "fields": "namedStyleType",
+        }}])
 
     def format(self, start, end, style):
         """Set text style – only the keys given, everything else untouched."""
@@ -588,22 +626,57 @@ class Document(gcomments.Threads):
             raise ToolError("format: expected a non-empty style object, e.g. "
                             "'{\"bold\":true}' – an empty one would have to reset "
                             "every style to be meaningful")
-        send(self.service.batchUpdate(documentId=self.id, body={"requests": [
-            {"updateTextStyle": {
-                "range": span(start, end, self.tab),
-                "textStyle": style,
-                # Named keys only: anything absent keeps whatever it had.
-                "fields": ",".join(style),
-            }}
-        ]}), self.dry)
+        self._update([{"updateTextStyle": {
+            "range": span(start, end, self.tab),
+            "textStyle": style,
+            # Named keys only: anything absent keeps whatever it had.
+            "fields": ",".join(style),
+        }}])
         return list(style)
 
     def batch(self, requests):
         """Raw documents.batchUpdate – warns on rising indices, as the CLI does."""
         warn_index_order(requests)
-        result = send(self.service.batchUpdate(
-            documentId=self.id, body={"requests": requests}), self.dry)
-        return result.get("replies", [])
+        return self._update(requests).get("replies", [])
+
+    def accept(self, *ids):
+        """Accept pending suggestions by id – `index` gives them – returning how many."""
+        return self._settle("acceptSuggestion", ids)
+
+    def reject(self, *ids):
+        """Reject pending suggestions by id, returning how many."""
+        return self._settle("rejectSuggestion", ids)
+
+    def withdraw(self, *ids):
+        """Withdraw pending suggestions of your own by id, leaving no trace, returning how many."""
+        return self._settle("deleteSuggestion", ids)
+
+    def _settle(self, kind, ids):
+        if not ids:
+            raise ToolError("expected at least one suggestion id – `index` lists them")
+        self._update([{kind: {"suggestionId": i}} for i in ids])
+        return len(ids)
+
+    def _require_open(self, requests):
+        """Refuse settling any suggestion that is not open, naming what each one is."""
+        wanted = [r[k]["suggestionId"] for r in requests if isinstance(r, dict)
+                  for k in SETTLING if isinstance(r.get(k), dict) and "suggestionId" in r[k]]
+        if not wanted:
+            return
+        # The status is read once, before the write, so a second settle of the same id in it
+        # would reach a suggestion the first had already settled.
+        twice = sorted({i for i in wanted if wanted.count(i) > 1})
+        if twice:
+            raise ToolError(f"{', '.join(twice)} would be settled twice in one write – the second "
+                            f"would rewrite the record of the first, so settle each id once")
+        found = self._thread_read("suggestions(suggestionId,status)").get("suggestions") or []
+        status = {s.get("suggestionId"): s.get("status") for s in found}
+        closed = [f"{i} is {status[i]}" if i in status else f"{i} is not on this document"
+                  for i in wanted if status.get(i) != "OPEN"]
+        if closed:
+            raise ToolError(
+                f"only an open suggestion can be settled: {'; '.join(closed)}. Google would take "
+                f"it without an error and rewrite its record – `index` lists the open ones")
 
     def comments(self):
         """Every comment thread, open and resolved, with its tab, index range and text.
@@ -664,7 +737,8 @@ def create(title, service=None, dry=False):
 
 
 def dispatch():
-    values, flags, argv = split_flags(sys.argv, ("tab", "rev"), ("--dry-run", "--json", "--all"))
+    values, flags, argv = split_flags(sys.argv, ("tab", "rev"),
+                                      ("--dry-run", "--json", "--all", "--suggest"))
     if values["tab"] == "":
         # An unset shell variable expands to nothing, and silently writing to
         # the first tab is the wrong answer to --tab=$TAB
@@ -685,6 +759,9 @@ def dispatch():
     if tab and cmd in gcomments.COMMANDS:
         raise ToolError(f"--tab= does not apply to `{cmd}` – a thread belongs to the whole "
                         f"document, and `comments` names the tab each one is in")
+    if tab and cmd in SETTLE_COMMANDS:
+        raise ToolError(f"--tab= does not apply to `{cmd}` – a suggestion's id is the whole "
+                        f"document's, whichever tab its text is in")
     if tab and cmd in ("versions", "name-version"):
         raise ToolError(f"--tab= does not apply to `{cmd}` – a version is of the whole document")
     if values["rev"] is not None and cmd != "name-version":
@@ -694,6 +771,12 @@ def dispatch():
                         "is its own command")
     if "--all" in flags and cmd != "comments":
         raise ToolError("--all applies to `comments`")
+    if "--suggest" in flags and cmd not in SUGGESTABLE:
+        # Swallowing it would leave the change made outright where a suggestion was asked
+        # for. A suggested style shows in neither `get` nor `index`, so style and format
+        # take it only through `batch`, knowingly.
+        raise ToolError(f"--suggest applies to {', '.join(f'`{c}`' for c in SUGGESTABLE)} – the "
+                        f"commands that write text, whose suggestions `get` and `index` show")
 
     if cmd == "whoami":
         print(account() or "unknown – re-run auth.py to record the account")
@@ -709,7 +792,7 @@ def dispatch():
     args = argv[3:]
     needed = {"append": 1, "insert": 2, "replace": 2, "delete": 2,
               "style": 3, "format": 3, "batch": 1, "comment": 3, "name-version": 1,
-              **gcomments.NEEDED}.get(cmd, 0)
+              **dict.fromkeys(SETTLE_COMMANDS, 1), **gcomments.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <doc>, got "
                         f"{len(args)} – run `gdocs` for usage")
@@ -721,7 +804,8 @@ def dispatch():
               file=sys.stderr)
         return
 
-    doc = Document(argv[2], tab=tab, dry=dry)
+    doc = Document(argv[2], tab=tab, dry=dry, suggest="--suggest" in flags)
+    suggested = " – suggested, pending its acceptance" if doc.suggest else ""
 
     if cmd == "info":
         raw = doc.raw()
@@ -774,15 +858,15 @@ def dispatch():
             start, end = doc.append(args[0])
         else:
             start, end = doc.insert(as_int(args[0], "insert"), args[1])
-        print(f"{cmd}: {end - start} chars at [{start}, {end})")
+        print(f"{cmd}: {end - start} chars at [{start}, {end}){suggested}")
 
     elif cmd == "replace":
-        print(f"replace: {doc.replace(args[0], args[1])} occurrence(s)")
+        print(f"replace: {doc.replace(args[0], args[1])} occurrence(s){suggested}")
 
     elif cmd == "delete":
         start, end = as_int(args[0], "delete"), as_int(args[1], "delete")
         doc.delete(start, end)
-        print(f"deleted [{start}, {end})")
+        print(f"deleted [{start}, {end}){suggested}")
 
     elif cmd == "style":
         start, end = as_int(args[0], "style"), as_int(args[1], "style")
@@ -796,6 +880,9 @@ def dispatch():
 
     elif cmd == "batch":
         print(json.dumps(doc.batch(load_json(args[0], "batch")), ensure_ascii=False))
+
+    elif cmd in SETTLE_COMMANDS:
+        print(f"{SETTLE_COMMANDS[cmd]} {getattr(doc, cmd)(*args)} suggestion(s)")
 
     elif cmd == "comment":
         start, end = as_int(args[0], "comment"), as_int(args[1], "comment")

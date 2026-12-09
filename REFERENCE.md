@@ -282,6 +282,44 @@ And replacing anywhere in a proposed insertion, even part of it, turns what is r
 of your own, the rest of the suggestion left pending – without an error, on someone else's
 suggestion as on yours.
 
+Writing one is `writeControl.writeMode: SUGGEST` on the batchUpdate – documented in the live API
+description (revision 20261202, beside `EDIT`), though not in the copy the client library bundles,
+which also lacks the three requests that settle one. Measured on 2026-12-09 on the scratch
+document, each request sent in that mode:
+
+| Request in suggest mode | What it left |
+|---|---|
+| `replaceAllText` `darin` -> `drin` | `occurrencesChanged: 1`, and `drin` proposed for insertion beside `darin` proposed for removal |
+| `insertText`, `deleteContentRange` | a proposed insertion, a proposed removal |
+| `updateTextStyle` bold | a suggested style change – `suggestedTextStyleChanges` on the runs, which `get` and `index` do not show |
+| `insertTable` | a table carrying `suggestedInsertionIds` |
+| `createNamedRange` | refused, HTTP 400: "Request does not support application as suggestion" – not applied as an edit |
+| `acceptSuggestion` | the proposed text became ordinary text; the list marks the suggestion `ACCEPTED` |
+| `rejectSuggestion` | the suggestion was gone from the text; the list marks it `REJECTED` |
+
+So `--suggest` is offered where `get` and `index` show the result – the four commands that write
+text – and on `batch`, where Google's refusal of what it cannot suggest keeps a suggestion from
+quietly becoming an edit. The document's suggestion list keeps every settled one, so it grows with
+the history; `index` reads the pending ones off the text instead.
+
+Settling one twice raises nothing, every request answering `{}` – measured the same day:
+
+| Sent to a suggestion already settled | The text | Its status in the list |
+|---|---|---|
+| accept an accepted one, reject a rejected one | unchanged | unchanged |
+| accept a rejected one | unchanged – its text stays gone | **`ACCEPTED`** |
+| withdraw an accepted one | unchanged – its text stays | **gone from the list** |
+| accept one whose text an edit had deleted | unchanged | was already `REJECTED` – Google sets that itself – then **`ACCEPTED`** |
+
+The text never changes twice; what was decided does, in silence. So `accept`, `reject` and
+`withdraw` – and any write carrying `acceptSuggestion`, `rejectSuggestion` or `deleteSuggestion`,
+`batch`'s included – first read the list masked to `suggestions(suggestionId,status)` and refuse
+every id not `OPEN`, naming what it is – and an id given twice in one write, since the status is
+read once before it. That status is what decides, rather than the text: it covers every tab in one
+small read – a suggestion in the scratch document's second tab was listed and accepted by its id
+(measured) – and it followed the text in each case measured. Between that read and the write,
+someone settling the same suggestion in the editor is not caught; the window is one request long.
+
 ## Smart chips
 
 Settled on 2026-09-14 on the scratch sheet: `chipRuns` **read** with a token holding no Drive
@@ -576,6 +614,8 @@ doc = Document(url_or_id, tab="t.0")
 doc.append("Text")
 doc.comments()                             # every thread, with its tab, index range and text
 doc.comment(19, 27, "Quelle?")             # a thread on [19, 27) of the tab
+Document(url_or_id, suggest=True).replace("alt", "neu")  # proposed, not made, as --suggest does
+doc.accept("suggest.abc")                  # settle an open suggestion – reject() and withdraw() too
 doc.versions()                             # the version history, names included (OAuth, anywhere)
 ```
 

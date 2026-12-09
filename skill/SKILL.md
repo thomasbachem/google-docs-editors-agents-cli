@@ -126,6 +126,10 @@ In Docs:
   and `index` gives each one's range and id on a `suggested` row. `replace` never matches
   into or across text proposed for removal, and replacing inside a proposed insertion
   silently turns the new text into ordinary text - leave someone else's suggestion to them.
+- **`--suggest` proposes instead of changing.** On `append`, `insert`, `replace`, `delete`
+  and `batch` the edit arrives as a suggestion the document's editors accept or reject -
+  the way to touch text that is someone else's to change. `accept`, `reject` and `withdraw`
+  settle one by the id `index` gives; settle someone else's only when asked to.
 - **`comments` lists the open threads with the text each is on,** its tab as `--tab=` takes
   it and its index range, current as of that read; `reply`, `resolve` and `reopen` take the
   id, and `comment` starts a thread on an index range - read `index` first, as for any edit.
