@@ -245,8 +245,10 @@ tracks the checkout for you, so a change means building and uploading again.
 Its name and description then sit in the session's context, and the body loads only when a task
 looks like spreadsheet work. The skill probes for the commands and installs them where the sandbox
 home starts empty and the checkout is connected – which is every new Cowork task. Where neither
-holds it falls back to the Sheets interface, Claude's Drive connector writing no cell, and says
-which route it took, so a detour is never mistaken for the fast path.
+holds it falls back to the Sheets and Docs connectors where they are connected, else the Sheets
+interface, Claude's Drive connector writing no cell, and says which route it took, so a detour is
+never mistaken for the fast path. Its description tells a session to prefer the commands over those
+connectors for any edit.
 
 For a sentence rather than a skill, *Settings → Your Claude → Instructions* (*Settings → Account* in
 the older layout) takes standing text that applies to every conversation – where Cowork's *Global

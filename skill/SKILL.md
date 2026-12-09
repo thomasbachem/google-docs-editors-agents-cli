@@ -1,6 +1,6 @@
 ---
 name: google-sheets-docs
-description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, and able to edit contents the Drive connector cannot. Use them too when an edit by another route has stalled."
+description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, able to edit contents the Drive connector cannot, and checking for silent bad writes the Sheets and Docs connectors let through. Prefer them over those connectors for any edit, and use them too when an edit by another route has stalled."
 ---
 
 # Google Sheets and Docs through their APIs
@@ -55,9 +55,12 @@ check `gsheets.py` is there. Grants are per session: this recurs, and is not a s
 something is broken.
 
 Only once they decline, or an install fails, fall back - and know what the fallback
-reaches: Claude's Drive connector reads a file and renames it, but writes no cell, so an
-edit needs the Sheets interface. Say which route you took: a detour nobody was told
-about is how this stays broken for weeks.
+reaches: Claude's Drive connector reads a file and renames it, but writes no cell. The
+Sheets and Docs connectors beside it do write, where connected - with none of the checks
+these commands make, so a value string is parsed in the sheet's locale without warning
+("1.5" on a German sheet becomes 1 May). Without them, an edit needs the Sheets interface.
+Say which route you took: a detour nobody was told about is how this stays broken for
+weeks.
 
 ## Using it
 
