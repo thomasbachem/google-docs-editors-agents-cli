@@ -14,11 +14,11 @@ against the live API, not reasoned about, because a wrong claim costs an agent a
 write rather than a raised eyebrow. Slides and Forms are the same family and not built yet: the name
 is the family, not a claim about today.
 
-The token holds the full **Drive scope**, for comments: Google serves the comment threads of
-spreadsheets and documents alike only through the Drive API. That scope is the whole Drive – the
-token itself could delete, move, rename or share any file in the account. No command here does any
-of it, but that is a property of the code, not of the token, so treat `token.json` as access to
-the account's Drive.
+The token reads the whole **Drive**, read-only, for file chips: writing a chip to a Drive file
+makes Google read that file, and `drive.file` – the narrower scope – reaches only files the app is
+authorized for, which a file made in the editor is not (both measured). By Google's description a
+read-only token can delete, move or share nothing, and no command here does – but it can read every
+file in the account, so treat `token.json` as that. Comments need no Drive scope at all.
 
 Run either bare for its usage text – the command reference, naming the traps each API hides:
 locale parsing, link normalization, index shift. Both are also Python modules, the cheaper path for
@@ -63,8 +63,9 @@ owns. Then enable all three APIs:
 
 - https://console.cloud.google.com/apis/library/sheets.googleapis.com
 - https://console.cloud.google.com/apis/library/docs.googleapis.com
-- https://console.cloud.google.com/apis/library/drive.googleapis.com – for comments only; without
-  it everything else still works, and `auth.py` warns about it
+- https://console.cloud.google.com/apis/library/drive.googleapis.com – at most for writing Drive
+  file chips through `batch`, not measured with it off; everything else works without it, and
+  `auth.py` warns when it is off
 
 Another API later goes in this same project: `gsheets whoami` prints its id, and the library for it
 is at `https://console.cloud.google.com/apis/library?project=<id>`. A missing one surfaces as
@@ -203,8 +204,9 @@ not – a copy for **another person** needs its own Google Cloud project and its
 
 Personal means per-person, not per-machine. Copying your own token into a cloud sandbox running your
 own agent is not sharing it, and is what lets Cowork run these at all. The scope list says what is
-at stake: `spreadsheets`, `documents`, `drive`, `openid`, `userinfo.email` – a token that escapes
-reaches every file in the account's Drive, to read, delete or share. Handing the pair to another
+at stake: `spreadsheets`, `documents`, `drive.readonly`, `openid`, `userinfo.email` – a token that
+escapes reads every file in the account's Drive and can edit any spreadsheet or document in it.
+Handing the pair to another
 person is the line, not moving them off this disk.
 
 Where they move to differs by task. A Cowork task on the local VM mounts the folder from this
@@ -221,4 +223,7 @@ Opens a browser consent and rewrites `token.json`, keeping a `.bak`. It refuses 
 the consent lands on a different Google account than the token records, so an accidental sign-in
 as the wrong user cannot orphan the existing spreadsheets. Needed only when scopes change or the
 refresh token is revoked; expiry alone is handled automatically. A token from before the Drive scope
-keeps working for everything else, and the comment commands say to run this once.
+keeps working for everything but writing file chips, and one holding the full `drive` scope of
+earlier versions keeps working too – a consent here trades it for `drive.readonly`. The old token
+stays behind in `token.json.bak`, and a new consent need not revoke it, so delete that file once
+the new token works.

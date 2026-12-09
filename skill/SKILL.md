@@ -7,8 +7,8 @@ description: "Use whenever a task involves creating, reading or editing a Google
 
 Two commands, `gsheets` and `gdocs`, talk to the official APIs. They read several ranges
 in one call and edit cells, tabs, formatting and row groups directly, and both read and
-answer comment threads. Their token reaches the whole Drive, for those comments - no
-command deletes, moves, renames or shares a file, and none should be improvised.
+answer comment threads. Their token reads the whole Drive, for file chips - no command
+deletes, moves, renames or shares a file, and none should be improvised.
 
 ## First, is it here?
 

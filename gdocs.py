@@ -98,8 +98,8 @@ widens it to the word around it, measured.
 
 There is no Markdown or HTML import: text goes in plain and structure is
 applied afterwards with `style`/`format`. A converting Drive upload could do it
-in one step and is not built. The shared token holds a Drive scope, for
-comments, yet no command here deletes, moves, renames or shares a file.
+in one step and is not built. The shared token reads Drive, read-only, for file
+chips – an `insertRichLink` through `batch` needs that too, measured.
 """
 
 import json

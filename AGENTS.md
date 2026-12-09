@@ -69,18 +69,18 @@ Putting them back:
 `gsheets delete-rows` is structural: it shrinks the grid rather than blanking cells, so restore the
 count with `appendDimension` through `gsheets batch`, or with `insert-rows` at a given position.
 
-## The Drive scope is for comments
+## The Drive scope is read-only, for file chips
 
-The token holds the full `drive` scope because comments, on a spreadsheet or a document, exist
-only in the Drive API – and `drive.file`, by Google's own description, reaches only files the app
-created or was handed, which a file made in the editor is not (documented, not measured). Decided
-2026-09-14, after weighing a narrower split – reading comments with their cells needs no Drive
-scope at all, through the web export URL, measured, and only replying does – and choosing one
-consent for everybody over it.
+Comments needed the full `drive` scope from 2026-09-14 until the Sheets and Docs APIs began serving
+them, generally available since 2026-09-30. What still needs Drive is writing a file chip – a Sheets
+`chipRuns` or a Docs `insertRichLink` – which Google refuses without a Drive scope. Measured on
+2026-10-11 with narrowed tokens: `drive.readonly` writes both, to a file of your own and to one
+shared with you; `drive.file` only to a file the app is authorized for (`isAppAuthorized`), so not
+to one made in the editor. So the token asks for `drive.readonly` (decided 2026-10-11).
 
-What stays true is narrower than it was: no command deletes, moves, renames or shares a file.
-That is now a promise of the code, not of the token, so keep it one – a command that does any of
-those is a decision for the maintainer, not a feature to slip in.
+No command deletes, moves, renames or shares a file. Keep that a promise of the code, whatever the
+token allows – a command that does any of those is a decision for the maintainer, not a feature to
+slip in.
 
 ## Run the suite
 

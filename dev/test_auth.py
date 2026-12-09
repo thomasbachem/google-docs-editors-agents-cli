@@ -279,7 +279,7 @@ try:
           "Docs API is not enabled" in warned(stub_build(disabled=("docs",))))
     out = warned(stub_build(disabled=("drive",)))
     check("Drive is probed too, and its warning names only what needs it",
-          "Drive API is not enabled" in out and "`comments`" in out
+          "Drive API is not enabled" in out and "file chip" in out
           and "first use" not in out, out.strip().splitlines()[1][:70] if out.strip() else "silent")
     check("an enabled API stays silent", warned(stub_build()) == "")
     # Measured against Drive: no scope answers 403 before the service check runs,
@@ -294,6 +294,16 @@ finally:
         os.environ["HOME"] = real_home
     sys.modules.pop("auth", None)
     sys.modules.pop("gauth", None)
+
+# Read from the source, since importing auth.py has side effects this file works around above.
+import ast  # noqa: E402
+
+scopes = next(ast.literal_eval(node.value) for node in ast.parse(open(SRC).read()).body
+              if isinstance(node, ast.Assign)
+              and any(getattr(t, "id", None) == "SCOPES" for t in node.targets))
+check("the Drive scope stays read-only – writing file chips needs it, and nothing here needs more",
+      "https://www.googleapis.com/auth/drive.readonly" in scopes
+      and "https://www.googleapis.com/auth/drive" not in scopes, str(scopes))
 
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

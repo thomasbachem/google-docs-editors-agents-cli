@@ -96,10 +96,11 @@ covering only part of the text stays in `textFormatRuns`, where `hyperlink` is
 then null. `cells` reads all three, so it shows the link either way.
 
 Drive smart chips (`chipRuns`/`richLinkProperties`, the hover-preview file chips)
-READ with any token, as `cells --fields=chipRuns`. WRITING one needs the Drive
-scope – measured, a token without it gets HTTP 403 "The request scopes are not
-sufficient for reading from Drive" – and goes through `batch`: an `updateCells`
-whose value is the placeholder "@" with a chip run at startIndex 0 carrying
+READ with any token, as `cells --fields=chipRuns`. WRITING one needs a Drive scope
+– measured, a token without one gets HTTP 403 "The request scopes are not
+sufficient for reading from Drive", and the token's `drive.readonly` is enough –
+and goes through `batch`: an `updateCells` whose value is the placeholder "@"
+with a chip run at startIndex 0 carrying
 {"richLinkProperties": {"uri": <file URL>}}. Sheets replaces the "@" with the
 file's title. `link` stays the way to a plain hyperlink.
 

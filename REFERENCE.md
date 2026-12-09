@@ -246,6 +246,21 @@ scope, while **writing** a file chip without one is refused – `HTTP 403: The r
 sufficient for reading from Drive` – and accepted with it, the placeholder `@` then replaced by the
 file's title.
 
+Which Drive scope, measured on 2026-10-11 with tokens narrowed per scope, writing a Sheets chip and
+a Docs `insertRichLink` to two documents: the scratch document, which the app is authorized for
+(`isAppAuthorized: true`), and one made in the editor on another account and shared with this one.
+
+| Token | Own, app-authorized document | Shared, editor-made document |
+|---|---|---|
+| no Drive scope | 403, both | 403, both |
+| `drive.readonly` | written, both | written, both |
+| `drive.file` | written, both | refused: `Error fetching chip data: Permission denied.` |
+| `drive` | written, both | written, both |
+
+Every written chip showed the file's title. The 403 names all three scopes as acceptable, and
+`drive.file` passing the first column proves nothing about a file the app never touched – hence
+`drive.readonly`.
+
 ## Three locale conventions in one call
 
 A `de_DE` workbook runs three different conventions at once, and two of them point opposite ways.

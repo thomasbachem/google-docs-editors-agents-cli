@@ -5,13 +5,14 @@
     python3 auth.py [path-to-the-downloaded-client-json]
 
 Scopes: spreadsheets and documents (read/write the contents of sheets and
-docs), drive, plus openid + userinfo.email, which are identity-only and exist
-so the tools can report which Google account they act as.
+docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
+exist so the tools can report which Google account they act as.
 
-drive is there for comments, which Google serves only through the Drive API.
-It is the whole Drive: the token can delete, move, rename and share any file in
-the account. No command here does – that restraint lives in the code now, not
-in the token.
+drive.readonly is there for Drive file chips: writing one makes Google read the
+linked file, which it refuses without a Drive scope, and drive.file does not
+reach a file made in the editor (both measured – REFERENCE.md, "Smart chips").
+Read-only, by Google's description, the token can see every file in the account
+but delete, move or share none.
 """
 
 import base64
@@ -44,7 +45,7 @@ CONSENT_TIMEOUT = 600
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/documents",
-    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/drive.readonly",
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
 ]
@@ -123,8 +124,8 @@ def warn_disabled_apis(creds):
 
     Drive's answers were measured too: enabled, "HTTP 404: File not found: …";
     disabled, "Google Drive API has not been used in project N before or it is
-    disabled". Only the comment commands need it, so that warning says so rather
-    than condemning the tools.
+    disabled". Only a Drive file chip might need it, so that warning says so
+    rather than condemning the tools.
     """
     for name, version, ask, fails in (
         ("Sheets", ("sheets", "v4"), lambda s: s.spreadsheets().get(spreadsheetId=NO_SUCH_ID),
@@ -132,7 +133,7 @@ def warn_disabled_apis(creds):
         ("Docs", ("docs", "v1"), lambda s: s.documents().get(documentId=NO_SUCH_ID),
          "gdocs will fail on first use"),
         ("Drive", ("drive", "v3"), lambda s: s.files().get(fileId=NO_SUCH_ID),
-         "`comments`, `reply`, `resolve` and `reopen` will fail, in both tools"),
+         "writing a Drive file chip through `batch` may fail – not measured with the API off"),
     ):
         try:
             ask(build(*version, credentials=creds)).execute()
