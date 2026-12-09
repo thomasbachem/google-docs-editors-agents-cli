@@ -200,7 +200,7 @@ PYZIP
     fi
     rm -rf "$stage"
     echo "built $SKILL_ZIP"
-    echo "      Upload it under Settings → Skills. It names this checkout, so a Cowork"
+    echo "      Upload it on the Plugins page: Add, then Upload plugin. It names this checkout, so a Cowork"
     echo "      task asks to add $HERE and nothing else."
 fi
 
