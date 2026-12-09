@@ -402,11 +402,24 @@ def network_failure(err):
     layers from requests and urllib3, a refresh mid-run a TransportError around
     httplib2's – each with the reason at the bottom. A chain can loop, as the
     one credentials() re-raises does, so each link is visited once.
+
+    A connection that opens and then stalls, or drops partway through a reply,
+    counts too. Measured through requests: a stalled reply ends in a TimeoutError
+    under urllib3's ReadTimeoutError, a cut one in http.client's IncompleteRead –
+    each returned here as an Unreachable naming what happened.
     """
+    from http.client import IncompleteRead
     seen = set()
     while err is not None and id(err) not in seen:
         if isinstance(err, (Unreachable, Unresolvable)):
             return err
+        # `socket.timeout` is `TimeoutError` from Python 3.10 on, a mere `OSError` before.
+        if isinstance(err, (TimeoutError, socket.timeout)):
+            return Unreachable(errno.ETIMEDOUT, "Google did not answer in time – retry, or "
+                                                "check the network")
+        if isinstance(err, IncompleteRead):
+            return Unreachable(errno.ECONNRESET, "the connection to Google dropped partway "
+                                                 "through a reply – retry")
         seen.add(id(err))
         err = err.__cause__ or err.__context__
     return None

@@ -737,6 +737,24 @@ check("an error with no network reason under it is not taken for one",
 looping, back = ValueError("a"), KeyError("b")
 looping.__cause__, back.__cause__ = back, looping
 check("a chain that loops is walked once, not forever", gauth.network_failure(looping) is None)
+
+# The two chains requests raised when a local server stalled, then cut a body short (measured).
+import http.client  # noqa: E402
+import requests  # noqa: E402
+import urllib3  # noqa: E402
+
+stalled = requests.exceptions.ReadTimeout("read timed out")
+stalled.__context__ = urllib3.exceptions.ReadTimeoutError(None, "/", "read timed out")
+stalled.__context__.__context__ = socket.timeout("timed out")
+found = gauth.network_failure(stalled)
+check("a reply that stalls ends in one line, saying Google did not answer in time",
+      isinstance(found, gauth.Unreachable) and "did not answer in time" in str(found), str(found))
+cut = requests.exceptions.ChunkedEncodingError("connection broken")
+cut.__context__ = urllib3.exceptions.ProtocolError("connection broken")
+cut.__context__.__context__ = http.client.IncompleteRead(b"partial", 993)
+found = gauth.network_failure(cut)
+check("a reply cut short ends in one line, saying the connection dropped",
+      isinstance(found, gauth.Unreachable) and "dropped partway" in str(found), str(found))
 gauth.plain_getaddrinfo = lambda host, port, *rest: list(INFOS)
 
 import importlib.util  # noqa: E402
