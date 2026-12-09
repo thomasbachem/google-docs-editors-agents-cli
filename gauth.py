@@ -189,8 +189,7 @@ def call_kind(uri, method):
     PUT, every batchUpdate a POST.
 
     Sheets and Docs have a host each, Drive does not: it answers on
-    www.googleapis.com/drive/v3/…, so there the path names the API – or a run
-    reading comments reports its Drive calls as "www".
+    www.googleapis.com/drive/v3/…, so there the path names the API.
     """
     parts = urlsplit(uri)
     api = (parts.hostname or "").split(".")[0] or "api"
@@ -516,7 +515,6 @@ socket.getaddrinfo = getaddrinfo
 
 SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 DOCS_SCOPE = "https://www.googleapis.com/auth/documents"
-DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 
 
 def token_data():

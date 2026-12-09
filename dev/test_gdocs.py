@@ -32,9 +32,8 @@ fails = []
 retries = []
 sent = []
 
-# run() swaps gdocs.api and gcomments.drive_api for fakes, so the real ones are kept to probe them
+# run() swaps gdocs.api for a fake, so the real one is kept to probe it
 REAL_API = gdocs.api
-REAL_DRIVE_API = gcomments.drive_api
 
 
 class Exec:
@@ -125,20 +124,15 @@ def use_token(email="tester@example.com", source="id_token", scopes=None):
 
 
 LAST_EXIT = None
-# The Drive service run() hands out – None until the comment tests set one, so a
-# Docs command that reached for Drive fails loudly instead of passing quietly.
-DRIVE = [None]
 
 
-def run(argv, doc=TAB_DOC):
+def run(argv, doc=TAB_DOC, docs=None):
     global LAST_EXIT
     LAST_EXIT = None
     calls.clear()
     retries.clear()
     sent.clear()
-    gdocs.api = lambda: Docs(doc)
-    gcomments.drive_api = lambda: DRIVE[0] or (_ for _ in ()).throw(
-        AssertionError("a Docs command built the Drive service"))
+    gdocs.api = lambda: docs or Docs(doc)
     out, err = io.StringIO(), io.StringIO()
     sys.argv = argv
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -551,72 +545,8 @@ for cmd, argv in (("whoami", ["gdocs", "whoami", "--tab=t.0"]),
 run(["gdocs", "whoami"])
 check("whoami still works without it", LAST_EXIT is None, str(LAST_EXIT)[:60])
 
-# --- comments: Drive's threads, placed through a DOCX export ---------------------
+# --- comments: the Docs API's own threads, placed by their anchors --------------------
 print("\n--- comments ---")
-import zipfile  # noqa: E402
-from xml.sax.saxutils import escape as xml_escape  # noqa: E402
-
-WNS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-       'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
-       'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" '
-       'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"')
-
-
-def docx_export(body, comments=()):
-    """A DOCX as Google writes one, reduced to what `comments` reads.
-
-    body: a list of paragraphs, ("title", text) for the paragraph the export adds per
-    tab, ("cell", paragraph) for a one-cell table, or ("S", id) for a range opened
-    between paragraphs. A paragraph is a list of text, ("S"|"E", id), ("tab",), ("br",),
-    ("page",), ("img",) an inline image, ("float",) a floating one and ("foot",) a
-    footnote mark. comments: (id, date, text, paraId, parent paraId or None).
-    """
-    def paragraph(parts, style=""):
-        # tab stops reuse the name w:tab, and must not read as a tab character
-        xml = ['<w:p><w:pPr>' + (f'<w:pStyle w:val="{style}"/>' if style else "") +
-               '<w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>']
-        for part in parts:
-            if isinstance(part, str):
-                xml.append('<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">'
-                           f'{xml_escape(part)}</w:t></w:r>')
-            elif part[0] in ("S", "E"):
-                end = "Start" if part[0] == "S" else "End"
-                xml.append(f'<w:commentRange{end} w:id="{part[1]}"/>')
-            else:
-                xml.append({"tab": "<w:r><w:tab/></w:r>", "br": "<w:r><w:br/></w:r>",
-                            "page": '<w:r><w:br w:type="page"/></w:r>',
-                            # whatever a drawing holds inside is not the paragraph's text
-                            "img": "<w:r><w:drawing><wp:inline><w:t>Bildtitel</w:t></wp:inline>"
-                                   "</w:drawing></w:r>",
-                            # a floating image holds no index in the Docs API
-                            "float": "<w:r><w:drawing><wp:anchor/></w:drawing></w:r>",
-                            "foot": '<w:r><w:footnoteReference w:id="1"/></w:r>'}[part[0]])
-        return "".join(xml) + "</w:p>"
-
-    xml = []
-    for item in body:
-        if isinstance(item, list):
-            xml.append(paragraph(item))
-        elif item[0] == "title":
-            xml.append(paragraph([item[1]], "Title"))
-        elif item[0] == "cell":
-            xml.append(f"<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/>{paragraph(item[1])}"
-                       "</w:tc></w:tr></w:tbl>")
-        else:
-            xml.append(f'<w:commentRangeStart w:id="{item[1]}"/>')
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("word/document.xml",
-                   f"<w:document {WNS}><w:body>{''.join(xml)}</w:body></w:document>")
-        z.writestr("word/comments.xml", f"<w:comments {WNS}>" + "".join(
-            f'<w:comment w:id="{cid}" w:author="Tom" w:date="{date}Z"><w:p w14:paraId="{para}">'
-            f'<w:r><w:t>{xml_escape(text)}</w:t></w:r></w:p></w:comment>'
-            for cid, date, text, para, _ in comments) + "</w:comments>")
-        z.writestr("word/commentsExtended.xml", f"<w15:commentsEx {WNS}>" + "".join(
-            f'<w15:commentEx w15:paraId="{para}"'
-            + (f' w15:paraIdParent="{parent}"' if parent else "") + ' w15:done="0"/>'
-            for _, _, _, para, parent in comments) + "</w15:commentsEx>")
-    return buf.getvalue()
 
 
 def runs(start, *parts, style="NORMAL_TEXT"):
@@ -631,131 +561,107 @@ def runs(start, *parts, style="NORMAL_TEXT"):
             "paragraph": {"elements": elements, "paragraphStyle": {"namedStyleType": style}}}
 
 
-COMMENT_DOC = {"title": "Kommentare", "tabs": [
-    {"tabProperties": {"tabId": "t.0", "title": "Eins"}, "documentTab": {"body": {"content": [
-        {"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
-        runs(1, "Titel\n", style="HEADING_1"),                       # [1, 7)
-        runs(7, "🚀 Ziel ist Wachstum.\n"),                           # Wachstum at [19, 27)
-        runs(29, "Ende A\n"),                                        # A at 34
-        runs(36, "Anfang B\n"),                                      # Anfang ends at 42
-        {"startIndex": 45, "endIndex": 55, "table": {"tableRows": [{"tableCells": [
-            {"content": [runs(47, "Kosten\n")]}]}]}},                # Kosten at [47, 53)
-        runs(55, "Frag ", {"person": {"personProperties": {"name": "Kai"}}}, " dazu\n"),
-        runs(67, "\n"),
-    ]}}},
-    {"tabProperties": {"tabId": "t.1", "title": "Zwei"}, "documentTab": {"body": {"content": [
-        {"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
-        runs(1, "Text im zweiten Tab.\n"),                          # zweiten at [9, 16)
-        runs(22, "Bild ", {"inlineObjectElement": {"inlineObjectId": "kix.1"}}, " hier\n"),
-    ]}}},                                                            # image [27, 28), hier [29, 33)
-]}
-DOCX_DATA = docx_export(
-    [("title", "Eins"), ("S", "5"), ["Titel", ("E", "5")],
-     ["🚀 Ziel ist ", ("S", "0"), ("S", "6"), "Wachstum", ("E", "0"), ("E", "6"), "."],
-     ["Ende ", ("S", "1"), "A"], ["Anfang", ("E", "1"), " B"],
-     ("cell", [("S", "2"), "Kosten", ("E", "2")]),
-     # a paragraph the export spells differently – a stand-in: a person chip, measured,
-     # exports as the name the Docs API gives it too
-     ["Frag kai@example.com ", ("S", "3"), "dazu", ("E", "3")], [],
-     ("title", "Zwei"), ["Text im ", ("S", "4"), "zweiten", ("E", "4"), " Tab."],
-     [("S", "10"), "Bild ", ("S", "9"), ("img",), ("E", "9"), ("E", "10"), " ",
-      ("S", "11"), "hier", ("E", "11")]],
-    [("0", "2026-09-14T10:00:00", "Nach Emoji", "10", None),
-     ("1", "2026-09-14T10:01:00", "Über zwei", "11", None),
-     ("2", "2026-09-14T10:02:00", "In Tabelle", "12", None),
-     ("3", "2026-09-14T10:03:00", "Mit Chip", "13", None),
-     ("4", "2026-09-14T10:04:00", "Zweiter Tab", "14", None),
-     ("5", "2026-09-14T10:05:00", "Ganzer Titel", "15", None),
-     ("6", "2026-09-14T10:08:00", "Antwort", "16", "10"),
-     ("7", "2026-09-14T10:09:00", "Y", "17", None),
-     ("8", "2026-09-14T10:09:00", "Z", "18", None),
-     ("9", "2026-09-14T10:10:00", "Auf Bild", "19", None),
-     ("10", "2026-09-14T10:11:00", "Bis Bild", "20", None),
-     ("11", "2026-09-14T10:12:00", "Offen", "21", None)])
+def anchors(**spans):
+    """commentAnchors as a tab carries them: a map from anchor id to its ranges."""
+    return {f"kix.{name}": {"anchorId": f"kix.{name}",
+                            "ranges": [{"startIndex": s, "endIndex": e} for s, e in ranges]}
+            for name, ranges in spans.items()}
 
 
-def thread(cid, created, text, quoted=None, **extra):
-    return {"id": cid, "anchor": "kix.abc123", "content": text, "createdTime": created,
-            "modifiedTime": created, "author": {"displayName": "Tom"},
-            **({"quotedFileContent": {"value": quoted}} if quoted is not None else {}), **extra}
+def post(created, text="", **extra):
+    return {"content": text, "createTime": created, "updateTime": created,
+            "author": {"displayName": extra.pop("author", "Alex")}, **extra}
+
+
+def thread(cid, created, text, anchor=None, quoted=None, status="OPEN", replies=()):
+    return {"commentId": cid, "status": status, "headPost": post(created, text),
+            "replies": list(replies),
+            **({"anchorId": f"kix.{anchor or cid}"} if anchor is not False else {}),
+            **({"plainTextQuote": quoted} if quoted is not None else {})}
 
 
 DOC_THREADS = [
-    thread("emoji", "2026-09-14T10:00:00.100Z", "Nach Emoji", "Wachstum",
-           replies=[{"id": "r1", "content": "Antwort", "createdTime": "2026-09-14T10:08:00.500Z",
-                     "author": {"displayName": "Kai"}}]),
-    thread("span", "2026-09-14T10:01:00.000Z", "Über zwei", "A\nAnfang"),
-    thread("cell", "2026-09-14T10:02:00.000Z", "In Tabelle", "Kosten alt"),
-    thread("chip", "2026-09-14T10:03:00.000Z", "Mit Chip", "dazu"),
-    thread("second", "2026-09-14T10:04:00.000Z", "Zweiter Tab", "zweiten"),
-    thread("between", "2026-09-14T10:05:00.000Z", "Ganzer Titel", "Titel"),
-    thread("deleted", "2026-09-14T10:06:00.000Z", "Weg damit", "gel&#246;scht"),
-    thread("done", "2026-09-14T10:07:00.000Z", "Erledigt", "Erl&#246;se", resolved=True),
-    {"id": "file", "content": "Ohne Text", "createdTime": "2026-09-14T10:07:30.000Z",
-     "author": {"displayName": "Tom"}},
-    # the same second as the reply above, which must never be taken for it
-    thread("late", "2026-09-14T10:08:00.000Z", "Spät", "spät"),
-    # two threads in the export share its second and neither text is its own
-    thread("blur", "2026-09-14T10:09:00.000Z", "X", "x"),
-    thread("image", "2026-09-14T10:10:00.000Z", "Auf Bild"),
-    thread("upto", "2026-09-14T10:11:00.000Z", "Bis Bild"),
-    # one second, three threads, one entry – the resolved one and the deleted one are not in it
-    thread("open2", "2026-09-14T10:12:00.100Z", "Offen", "hier"),
-    thread("done2", "2026-09-14T10:12:00.500Z", "Anders", "hier", resolved=True),
-    thread("gone2", "2026-09-14T10:12:00.900Z", "Weg auch", "weg"),
+    thread("emoji", "2026-09-14T10:00:00.000Z", "Nach Emoji & <b>", quoted="Wachstum", replies=[
+        {"postId": "r1", **post("2026-09-14T10:08:00.000Z", "Antwort", author="Kai")},
+        {"postId": "r2", **post("2026-09-14T10:09:00.000Z", commentAction="RESOLVE",
+                                author="Kai")},
+        {"postId": "r3", **post("2026-09-14T10:09:30.000Z", deleted=True)}]),
+    thread("span", "2026-09-14T10:01:00.000Z", "Über zwei", quoted="A\nAnfang"),
+    thread("cell", "2026-09-14T10:02:00.000Z", "In Tabelle", quoted="Kosten alt"),
+    thread("chip", "2026-09-14T10:03:00.000Z", "Mit Chip", quoted="Frag Kai dazu"),
+    thread("second", "2026-09-14T10:04:00.000Z", "Zweiter Tab", quoted="zweiten"),
+    thread("image", "2026-09-14T10:05:00.000Z", "Auf Bild"),
+    thread("child", "2026-09-14T10:06:00.000Z", "Im Kind", quoted="Kind"),
+    thread("two", "2026-09-14T10:07:00.000Z", "Zwei Stücke"),
+    thread("foot", "2026-09-14T10:07:30.000Z", "In der Fußnote", quoted="Fu&#223;"),
+    thread("deleted", "2026-09-14T10:08:00.000Z", "Weg damit", quoted="gel&#246;scht"),
+    thread("emptied", "2026-09-14T10:09:00.000Z", "Leer gelaufen"),
+    thread("done", "2026-09-14T10:10:00.000Z", "Erledigt", status="RESOLVED"),
+    thread("file", "2026-09-14T10:11:00.000Z", "Ohne Text", anchor=False),
 ]
+COMMENT_DOC = {"title": "Kommentare", "comments": DOC_THREADS, "tabs": [
+    {"tabProperties": {"tabId": "t.0", "title": "Eins"}, "documentTab": {
+        "commentAnchors": anchors(emoji=[(19, 27)], span=[(34, 42)], cell=[(47, 53)],
+                                  chip=[(55, 66)], two=[(29, 33), (1, 6)], emptied=[(5, 5)],
+                                  done=[(1, 6)]),
+        "body": {"content": [
+            {"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
+            runs(1, "Titel\n", style="HEADING_1"),                       # [1, 7)
+            runs(7, "🚀 Ziel ist Wachstum.\n"),                           # Wachstum at [19, 27)
+            runs(29, "Ende A\n"),                                        # A at 34
+            runs(36, "Anfang B\n"),                                      # Anfang ends at 42
+            {"startIndex": 45, "endIndex": 55, "table": {"tableRows": [{"tableCells": [
+                {"content": [runs(47, "Kosten\n")]}]}]}},                # Kosten at [47, 53)
+            runs(55, "Frag ", {"person": {"personProperties": {"name": "Kai"}}}, " dazu\n"),
+        ]}}},
+    {"tabProperties": {"tabId": "t.1", "title": "Zwei"}, "documentTab": {
+        "commentAnchors": {**anchors(second=[(9, 16)], image=[(27, 28)]),
+                           # Measured: a footnote's anchor names its segment.
+                           "kix.foot": {"anchorId": "kix.foot", "ranges": [
+                               {"segmentId": "kix.fn", "startIndex": 1, "endIndex": 4}]}},
+        "footnotes": {"kix.fn": {"content": [runs(1, "Fußnote\n")]}},
+        "body": {"content": [
+            {"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
+            runs(1, "Text im zweiten Tab.\n"),                          # zweiten at [9, 16)
+            runs(22, "Bild ", {"inlineObjectElement": {"inlineObjectId": "kix.1"}}, " hier\n"),
+        ]}},                                                             # image [27, 28)
+     "childTabs": [{"tabProperties": {"tabId": "t.2", "title": "Kind"}, "documentTab": {
+         "commentAnchors": anchors(child=[(1, 5)]),
+         "body": {"content": [runs(1, "Kind\n")]}}}]},
+]}
+
+MADE = {"commentId": "new", "status": "OPEN", "plainTextQuote": "Wachstum",
+        "headPost": post("2026-09-15T08:00:00.000Z", "Bitte prüfen")}
 
 
-class FakeDrive:
-    def __init__(self, found=DOC_THREADS, docx=DOCX_DATA, broken=False):
-        self.found, self.docx, self.broken = list(found), docx, broken
+class Threaded(Docs):
+    """The Docs API with threads: reads keep their request, writes answer like Google's."""
 
-    def comments(self):
-        drive = self
+    def __init__(self, doc=COMMENT_DOC):
+        super().__init__(doc)
+        self.reads = []
 
-        class Comments:
-            def list(self, **kw):
-                calls.append(("drive.comments.list", kw))
-                return Exec({"comments": drive.found})
+    def get(self, **kw):
+        request = super().get(**kw)
+        self.reads.append(request)
+        return request
 
-            def get(self, **kw):
-                calls.append(("drive.comments.get", kw))
-                found = next(c for c in drive.found if c["id"] == kw["commentId"])
-                return Exec({"resolved": True} if found.get("resolved") else {})
-        return Comments()
-
-    def files(self):
-        drive = self
-
-        class Files:
-            def export(self, **kw):
-                calls.append(("drive.files.export", kw))
-                if drive.broken:
-                    raise HttpError(Resp(), b'{"error": {"message": "This file is too large '
-                                            b'to be exported."}}')
-                return Exec(drive.docx)
-        return Files()
-
-    def replies(self):
-        class Replies:
-            def create(self, **kw):
-                calls.append(("drive.replies.create", kw))
-                return Exec({"id": "reply-1", **kw["body"]}, body=kw["body"])
-        return Replies()
+    def batchUpdate(self, **kw):
+        calls.append(("batchUpdate", kw))
+        kinds = [next(iter(r)) for r in kw["body"]["requests"]]
+        replies = [{"insertComment": {"commentThread": MADE}} if k == "insertComment" else
+                   {"addCommentReply": {"post": {"postId": "p1"}}} for k in kinds]
+        return Exec({"replies": replies}, body=kw.get("body"))
 
 
-DRIVE[0] = FakeDrive()
+def crun(argv, docs=None):
+    return run(argv, docs=docs or Threaded())
 
 
-breaks = gdocs.docx_comments(docx_export([["a", ("tab",), "b"],
-                                          ["x", ("br",), "y", ("page",), "z", ("img",),
-                                           ("float",), ("foot",)]]))[0]
-check("the DOCX reader skips tab stops, reads a tab and a line break, and an image, a footnote "
-      "mark and a page break as one object character each – a floating image as none",
-      breaks == ["a\tb", "x\u000by" + gdocs.OBJECT + "z" + 2 * gdocs.OBJECT], repr(breaks))
-
-out, err = run(["gdocs", "comments", "--json", "--all", "ID"], doc=COMMENT_DOC)
-placed = {c["id"]: c for c in json.loads(out)}
+docs = Threaded()
+out, err = crun(["gdocs", "comments", "--json", "--all", "ID"], docs)
+listed = json.loads(out)
+placed = {c["id"]: c for c in listed}
 
 
 def where(cid):
@@ -763,278 +669,163 @@ def where(cid):
     return c["placement"], c["tab_id"], c["start"], c["end"], c["passage"]
 
 
-check("a thread after an emoji gets the range the Docs API counts, in UTF-16",
+check("a thread after an emoji gets the range the Docs API counts, its text cut in UTF-16",
       where("emoji") == ("text", "t.0", 19, 27, "Wachstum"), str(where("emoji")))
-check("a thread across two paragraphs spans both, the newline included",
+check("a thread across two paragraphs reads the break between them as a newline",
       where("span") == ("text", "t.0", 34, 42, "A\nAnfang"), str(where("span")))
 check("a thread in a table cell is found inside it",
       where("cell") == ("text", "t.0", 47, 53, "Kosten"), str(where("cell")))
-check("a thread in another tab names that tab, the export's title paragraphs skipped",
-      where("second") == ("text", "t.1", 9, 16, "zweiten")
-      and placed["second"]["tab"] == "Zwei", str(where("second")))
-check("a thread on an image alone covers the image's one index",
+check("a person chip reads as the name it shows",
+      where("chip") == ("text", "t.0", 55, 66, "Frag Kai dazu"), str(where("chip")))
+check("a thread in another tab names that tab",
+      where("second") == ("text", "t.1", 9, 16, "zweiten") and placed["second"]["tab"] == "Zwei",
+      str(where("second")))
+check("a thread on an image alone covers its one index",
       where("image") == ("text", "t.1", 27, 28, gdocs.OBJECT), str(where("image")))
-check("a thread ending right after an image takes the image in",
-      where("upto") == ("text", "t.1", 22, 28, "Bild " + gdocs.OBJECT), str(where("upto")))
-check("threads sharing a second with one entry: the entry goes to the one whose text it holds",
-      where("open2") == ("text", "t.1", 29, 33, "hier"), str(where("open2")))
-check("and the resolved one and the deleted one keep out of it",
-      (placed["done2"]["placement"], placed["gone2"]["placement"]) == ("resolved", "deleted"),
-      f"{placed['done2']['placement']} {placed['gone2']['placement']}")
-twins = gcomments.match_threads(
-    [thread("a", "2026-09-14T11:00:00.100Z", "Gleich"),
-     thread("b", "2026-09-14T11:00:00.600Z", "Gleich")],
-    [{"created": "2026-09-14T11:00:00", "text": "Gleich"}])
-check("an entry two threads would both take goes to neither", twins == [None, None], str(twins))
-check("a range opened between paragraphs starts at the next one",
-      where("between") == ("text", "t.0", 1, 6, "Titel"), str(where("between")))
-check("where a paragraph reads differently in the export, the range is the paragraph, said so",
-      where("chip") == ("paragraph", "t.0", 55, 67, "dazu"), str(where("chip")))
-lonely = gdocs.place_doc_comments(
-    [thread("x", "2026-09-14T11:00:00.000Z", "Hier")],
-    (["Anders als hier"], [{"created": "2026-09-14T11:00:00", "text": "Hier", "reply": False,
-                            "start": (0, 0), "end": (0, 6)}], set()),
-    {"title": "T", "body": {"content": [runs(1, "Völlig fremd\n")]}})[0]
-check("a paragraph paired only by position, without the text in it, is not offered as the place",
-      (lonely["placement"], lonely["start"]) == ("unknown", None), str(lonely)[:80])
-empty = gdocs.place_doc_comments(
-    [thread("x", "2026-09-14T11:00:00.000Z", "Hier")],
-    (["Anders als hier"], [{"created": "2026-09-14T11:00:00", "text": "Hier", "reply": False,
-                            "start": (0, 3), "end": (0, 3)}], set()),
-    {"title": "T", "body": {"content": [runs(1, "Völlig fremd\n")]}})[0]
-check("nor is one for a range holding no text, which every paragraph would contain",
-      empty["placement"] == "unknown", str(empty)[:80])
-# one empty paragraph closing a tab, two opening the next: aligned as one list, the next
-# tab's pair lines up with this tab's paragraphs just as well
-edges = gdocs.place_doc_comments(
-    [thread("x", "2026-09-14T11:00:00.000Z", "Leer")],
-    gdocs.docx_comments(docx_export(
-        [("title", "A"), ["Eins"], [], ("title", "B"), [("S", "0"), ("E", "0")], [], ["Zwei"]],
-        [("0", "2026-09-14T11:00:00", "Leer", "10", None)])),
-    {"title": "T", "tabs": [
-        {"tabProperties": {"tabId": "t.0", "title": "A"}, "documentTab": {"body": {"content": [
-            runs(1, "Eins\n"), runs(6, "\n")]}}},
-        {"tabProperties": {"tabId": "t.1", "title": "B"}, "documentTab": {"body": {"content": [
-            runs(1, "\n"), runs(2, "\n"), runs(3, "Zwei\n")]}}}]})[0]
-check("an empty paragraph opening a tab is placed in that tab, not the one before",
-      (edges["placement"], edges["tab_id"], edges["start"]) == ("text", "t.1", 1),
-      f"{edges['placement']} {edges['tab_id']} {edges['start']}")
-
-# a link the export spells otherwise, beside a paragraph reading like the document's version of it
-LINKED = {"title": "T", "tabs": [{"tabProperties": {"tabId": "t.0", "title": "T"},
-                                  "documentTab": {"body": {"content": [
-    runs(1, "Siehe ", {"richLink": {"richLinkProperties": {"title": "Plan"}}}, "\n"),
-    runs(9, "Siehe Plan\n"), runs(20, "Ende\n")]}}}]}
-on_plan = [{"created": "2026-09-14T11:00:00", "text": "Leer", "reply": False,
-            "start": (1, 6), "end": (1, 10)}]
-twin = gdocs.place_doc_comments([thread("x", "2026-09-14T11:00:00.000Z", "Leer")],
-                                (["Siehe Plan.docx", "Siehe Plan", "Ende"], on_plan, set()),
-                                LINKED)[0]
-check("paragraphs of a stretch as long on both sides pair by position, not by a lookalike",
-      (twin["placement"], twin["start"], twin["end"]) == ("text", 15, 19),
-      f"{twin['placement']} {twin['start']} {twin['end']}")
-twin = gdocs.place_doc_comments([thread("x", "2026-09-14T11:00:00.000Z", "Leer")],
-                                (["Siehe Plan.docx", "Siehe Plan", "Extra", "Ende"], on_plan,
-                                 set()), LINKED)[0]
-check("in a stretch of different lengths, a text there twice is no pairing at all",
-      twin["placement"] == "unknown", f"{twin['placement']} {twin['start']}")
-
-# the document's own Title paragraph carrying the next tab's name, where the counts disagree
-split = gdocs.tab_stretches(["A", "a1", "B", "Fazit", "", "", "B", "Fazit ", "neu"], {0, 2, 6},
-                            gdocs.paragraphs_of({"tabs": [
-    {"tabProperties": {"tabId": "t.0", "title": "A"}, "documentTab": {"body": {"content": [
-        runs(1, "a1\n"), runs(4, "B\n"), runs(6, "Fazit\n"), runs(12, "\n")]}}},
-    {"tabProperties": {"tabId": "t.1", "title": "B"}, "documentTab": {"body": {"content": [
-        runs(1, "Fazit\n"), runs(7, "neu\n")]}}}]}))
-check("a tab's title is taken nearest where the counts put it, not at the first lookalike",
-      split == [([1, 2, 3, 4, 5], [0, 1, 2, 3]), ([7, 8], [4, 5])], str(split))
-check("a document of one tab pairs without the title paragraph its export opens with",
-      gdocs.tab_stretches(["Tab 1", "x"], {0}, [("t.0", "Tab 1", 1, 3, [("x", 1, True)])])
-      == [([1], [0])])
-
-# a resolved thread is never in the export, so it takes no entry from an open one with its text
-same = gdocs.place_doc_comments(
-    [thread("open", "2026-09-14T11:00:00.100Z", "A"),
-     thread("gone", "2026-09-14T11:00:00.200Z", "G"),
-     thread("res", "2026-09-14T11:00:00.300Z", "A", resolved=True)],
-    (["x"], [{"created": "2026-09-14T11:00:00", "text": "A", "reply": False,
-              "start": (0, 0), "end": (0, 1)}], set()),
-    {"title": "T", "body": {"content": [runs(1, "x\n")]}})
-check("a resolved thread with an open one's text leaves it its place, and the deleted one "
-      "its absence", [c["placement"] for c in same] == ["text", "deleted", "resolved"],
-      str([c["placement"] for c in same]))
-check("an open thread the export lacks had its text deleted",
+check("a thread in a child tab is found there",
+      where("child") == ("text", "t.2", 1, 5, "Kind"), str(where("child")))
+check("an anchor of several pieces spans them all, each piece listed in order",
+      where("two") == ("text", "t.0", 1, 33, "Titel … Ende")
+      and placed["two"]["ranges"] == [[1, 6], [29, 33]], str(placed["two"]["ranges"]))
+overlap = {"title": "Überlappend", "comments": [thread("over", "2026-09-14T10:00:00.000Z", "Ü")],
+           "tabs": [{"tabProperties": {"tabId": "t.0", "title": "Eins"}, "documentTab": {
+               "commentAnchors": anchors(over=[(1, 12), (3, 5)]),
+               "body": {"content": [{"startIndex": 0, "endIndex": 1, "sectionBreak": {}},
+                                    runs(1, "Titel und mehr\n")]}}}]}
+out, _ = crun(["gdocs", "comments", "--json", "--all", "ID"], Threaded(overlap))
+over = json.loads(out)[0]
+check("an anchor whose pieces overlap ends where the furthest piece ends, not the last to start",
+      (over["start"], over["end"]) == (1, 12), str((over["start"], over["end"])))
+check("a thread in a footnote is cut from the footnote and says so, its indices counted there",
+      where("foot") == ("text", "t.1", 1, 4, "Fuß")
+      and placed["foot"]["segment"] == "footnote kix.fn",
+      f"{where('foot')} {placed['foot']['segment']}")
+check("a thread whose anchor no tab lists had its text deleted",
       where("deleted") == ("deleted", None, None, None, None), str(where("deleted")))
-check("a resolved thread, which no export carries, claims no place",
-      placed["done"]["placement"] == "resolved" and placed["done"]["start"] is None)
+check("so did one whose anchor is left with nothing in it",
+      placed["emptied"]["placement"] == "deleted", placed["emptied"]["placement"])
+check("a resolved thread keeps its place", where("done")[:4] == ("text", "t.0", 1, 6)
+      and placed["done"]["resolved"] is True, str(where("done")))
 check("a comment without an anchor claims no text", placed["file"]["placement"] == "none")
-check("a reply in the export is never taken for a thread made in its second",
-      placed["late"]["placement"] == "deleted", placed["late"]["placement"])
-check("a thread tied within a second with no text to decide it is unknown, not deleted",
-      placed["blur"]["placement"] == "unknown", placed["blur"]["placement"])
-check("the quote is unescaped, and replies ride along",
-      placed["deleted"]["quoted"] == "gelöscht"
-      and [r["id"] for r in placed["emoji"]["replies"]] == ["r1"])
-kinds = [(name, kw.get("mimeType")) for name, kw in calls]
-check("a listing costs the threads, one DOCX export and one read of the document",
-      kinds == [("drive.comments.list", None), ("drive.files.export", gdocs.DOCX), ("get", None)],
-      str(kinds))
-check("and the read takes every tab's content", calls[-1][1].get("includeTabsContent") is True)
-check("a listing writes nothing", not any(sent), str(sent))
+check("the quote is unescaped, the post itself left as written",
+      placed["deleted"]["quoted"] == "gelöscht" and placed["emoji"]["text"] == "Nach Emoji & <b>",
+      f"{placed['deleted']['quoted']!r} {placed['emoji']['text']!r}")
+check("a deleted reply is dropped, the resolving one kept as an action",
+      [(r["id"], r["action"]) for r in placed["emoji"]["replies"]]
+      == [("r1", None), ("r2", "resolve")], str(placed["emoji"]["replies"]))
+check("a thread counts as modified when its last post was",
+      placed["emoji"]["modified"] == "2026-09-14T10:09:30.000Z", placed["emoji"]["modified"])
+check("threads are listed newest first", [c["id"] for c in listed][:2] == ["file", "done"],
+      str([c["id"] for c in listed][:3]))
+check("a listing is one read and writes nothing",
+      [name for name, _ in calls] == ["get"] and not any(sent), str([n for n, _ in calls]))
+check("the read takes every tab's content, with inline suggestions, which the comments need",
+      calls[0][1].get("includeTabsContent") is True
+      and calls[0][1].get("suggestionsViewMode") == "SUGGESTIONS_INLINE"
+      and "fields" not in calls[0][1], str(calls[0][1]))
+from googleapiclient.discovery import build as offline_build  # noqa: E402
+offline = offline_build("docs", "v1", developerKey="offline", static_discovery=True).documents()
+uri = gcomments.including_comments(offline.get(
+    documentId="D", includeTabsContent=True, suggestionsViewMode="SUGGESTIONS_INLINE")).uri
+check("on a request the library built, the parameter joins the others it carries",
+      uri.count("?") == 1 and uri.endswith("&commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED")
+      and "suggestionsViewMode=SUGGESTIONS_INLINE" in uri and "includeTabsContent=true" in uri,
+      uri)
+check("and asks for the threads by a parameter the old client library does not know",
+      docs.reads[0].uri.endswith("commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED")
+      and "commentsViewMode" not in calls[0][1], docs.reads[0].uri)
 
-out, err = run(["gdocs", "comments", "ID"], doc=COMMENT_DOC)
+out, err = crun(["gdocs", "comments", "ID"])
 check("the listing names the tab the way --tab takes it, then the range",
       "'Eins' (--tab=t.0) [19, 27)  open  id=emoji" in out, out[:60])
 check("it prints the text a thread is on, and what it was made on where that differs",
       "on 'Kosten', made on 'Kosten alt'" in out and "on 'Wachstum'\n" in out,
       out[out.find("id=cell"):][:80])
+trimmed = gdocs.comment_lines({**placed["cell"], "passage": "weite ", "quoted": "weite"})
+check("a quote Google trimmed is no change to report", not any("made on" in l for l in trimmed),
+      str(trimmed[:2]))
+check("a footnote thread prints its segment before the range",
+      "'Zwei' (--tab=t.1) footnote kix.fn [1, 4)  open  id=foot" in out,
+      out[out.find("id=foot") - 50:][:60])
+check("an anchor of several pieces prints each",
+      "[1, 6) [29, 33)  open  id=two" in out, out[out.find("id=two") - 30:][:50])
 check("a deleted thread says so, and what it was made on",
       "(its text was deleted)  open  id=deleted" in out and "made on 'gelöscht'" in out,
       out[out.find("id=deleted") - 25:][:80])
 check("resolved threads are left out by default, and counted on stderr",
-      "id=done" not in out and "2 resolved thread(s) not shown" in err, err.strip())
+      "id=done" not in out and "1 resolved thread(s) not shown" in err, err.strip())
+out, _ = crun(["gdocs", "comments", "--all", "ID"])
+check("--all prints a resolved thread where it is",
+      "'Eins' (--tab=t.0) [1, 6)  resolved  id=done" in out, out[out.find("id=done") - 40:][:60])
+kind, got = direct(lambda: gdocs.Document("ID", service=Threaded()).comments())
+check("Document.comments() returns the placed threads in-process",
+      kind == "ok" and {c["id"]: c["placement"] for c in got}["span"] == "text", f"{kind}")
 
-DRIVE[0] = FakeDrive(found=[t for t in DOC_THREADS if t["id"] in ("done", "file")])
-out, _ = run(["gdocs", "comments", "--all", "ID"], doc=COMMENT_DOC)
-check("with no open anchored thread there is nothing to export or read",
-      [name for name, _ in calls] == ["drive.comments.list"]
-      and "a resolved thread leaves the export" in out, str([name for name, _ in calls]))
+check("text_in cuts inside a run in UTF-16 units, past an emoji",
+      gdocs.text_in(gdocs.paragraphs_in(gdocs.tabs_of(COMMENT_DOC)[0][2]), 10, 14) == "Ziel",
+      repr(gdocs.text_in(gdocs.paragraphs_in(gdocs.tabs_of(COMMENT_DOC)[0][2]), 10, 14)))
 
-DRIVE[0] = FakeDrive(broken=True)
-out, err = run(["gdocs", "comments", "--json", "--all", "ID"], doc=COMMENT_DOC)
-placed = {c["id"]: c for c in json.loads(out)}
-check("a failed export still lists the threads, the open ones unknown rather than deleted",
-      LAST_EXIT is None and placed["deleted"]["placement"] == "unknown"
-      and placed["done"]["placement"] == "resolved", str(LAST_EXIT))
-check("and says why", "DOCX export could not be read" in err and "too large" in err,
-      err.strip()[:80])
+# Writing: a thread of its own, a reply and resolving or reopening as a reply with the action.
+out, _ = crun(["gdocs", "comment", "ID", "19", "27", "Bitte", "prüfen"])
+check("comment starts a thread on the range given, words joined",
+      calls[-1][1]["body"]["requests"] == [{"insertComment": {
+          "range": {"startIndex": 19, "endIndex": 27}, "content": "Bitte prüfen"}}],
+      str(calls[-1][1]["body"]))
+check("and says what it did, with the text the thread landed on",
+      out.strip() == "commented on [19, 27)  id=new  on 'Wachstum'", out.strip())
+crun(["gdocs", "comment", "--tab=t.1", "ID", "9", "16", "x"])
+check("--tab places the thread in that tab",
+      calls[-1][1]["body"]["requests"][0]["insertComment"]["range"]
+      == {"startIndex": 9, "endIndex": 16, "tabId": "t.1"}, str(calls[-1][1]["body"]))
+for argv, why in ((["gdocs", "comment", "ID", "19", "19", "x"], "is empty – Google widens"),
+                  (["gdocs", "comment", "ID", "19", "27", " "], "the text is empty"),
+                  (["gdocs", "comment", "ID", "19", "27"], "expected 3 argument")):
+    crun(argv)
+    check(f"{' '.join(argv[1:])} is refused before anything is sent: {why}",
+          isinstance(LAST_EXIT, str) and why in LAST_EXIT and not calls, str(LAST_EXIT)[:60])
+out, _ = crun(["gdocs", "comment", "--dry-run", "ID", "19", "27", "x"])
+check("comment honours --dry-run",
+      "insertComment" in json.loads(out)["body"]["requests"][0] and not any(sent), out[:60])
+kind, got = direct(lambda: gdocs.Document("ID", service=Threaded()).comment(19, 27, "x"))
+check("in-process, comment() returns the thread as `comments` lists it",
+      kind == "ok" and (got["id"], got["start"], got["end"], got["passage"])
+      == ("new", 19, 27, "Wachstum"), f"{kind}: {got}")
 
-DRIVE[0] = FakeDrive()
-out, _ = run(["gdocs", "reply", "ID", "emoji", "Passt", "so"])
-check("reply answers the thread on this document through Drive",
-      (calls[-1][0], calls[-1][1]["fileId"], calls[-1][1]["body"]) ==
-      ("drive.replies.create", "ID", {"content": "Passt so"})
-      and out.strip() == "replied to comment emoji", str(calls[-1]))
-out, _ = run(["gdocs", "resolve", "ID", "done"])
+out, _ = crun(["gdocs", "reply", "ID", "emoji", "Passt", "so"])
+check("reply answers the thread on this document through the Docs API",
+      calls[-1][1]["body"]["requests"] == [{"addCommentReply": {
+          "commentId": "emoji", "post": {"content": "Passt so"}}}]
+      and out.strip() == "replied to comment emoji", str(calls[-1][1]["body"]))
+out, _ = crun(["gdocs", "resolve", "ID", "emoji", "Erledigt"])
+check("resolve sends the action and the reason given",
+      calls[-1][1]["body"]["requests"][0]["addCommentReply"]["post"]
+      == {"commentAction": "RESOLVE", "content": "Erledigt"}
+      and out.strip() == "resolved comment emoji",
+      str(calls[-1][1]["body"]))
+docs = Threaded()
+out, _ = crun(["gdocs", "resolve", "ID", "done"], docs)
 check("resolving a resolved thread sends nothing, as in gsheets",
-      "already resolved – nothing sent" in out
-      and not any(n == "drive.replies.create" for n, _ in calls), out.strip())
+      "already resolved – nothing sent" in out and [n for n, _ in calls] == ["get"], out.strip())
+check("the state read asks for the threads' states alone",
+      calls[0][1].get("fields") == "comments(commentId,status)"
+      and "commentsViewMode" in docs.reads[0].uri, str(calls[0][1]))
+crun(["gdocs", "reopen", "ID", "done"])
+check("reopen is the same reply with the other action",
+      calls[-1][1]["body"]["requests"][0]["addCommentReply"]["post"] == {"commentAction": "REOPEN"},
+      str(calls[-1][1]["body"]))
+crun(["gdocs", "resolve", "ID", "nope"])
+check("an id the document does not have is refused, pointing at the listing",
+      isinstance(LAST_EXIT, str) and "no comment 'nope'" in LAST_EXIT and not any(sent),
+      str(LAST_EXIT)[:60])
 for argv, why in ((["gdocs", "comments", "--tab=t.1", "ID"], "--tab= does not apply to `comments`"),
                   (["gdocs", "reply", "--tab=t.1", "ID", "emoji", "x"],
                    "--tab= does not apply to `reply`"),
                   (["gdocs", "get", "--json", "ID"], "--json applies to `comments`"),
                   (["gdocs", "get", "--all", "ID"], "--all applies to `comments`"),
                   (["gdocs", "resolve", "ID"], "expected 1 argument")):
-    run(argv)
+    crun(argv)
     check(f"{' '.join(argv[1:3])} is refused: {why}",
           isinstance(LAST_EXIT, str) and why in LAST_EXIT, str(LAST_EXIT)[:60])
-
-DRIVE[0] = None
-run(["gdocs", "get", "ID"])
-check("a Docs command never builds the Drive service", LAST_EXIT is None, str(LAST_EXIT)[:60])
-kind, got = direct(lambda: gdocs.Document("ID", service=Docs(COMMENT_DOC),
-                                          drive=FakeDrive()).comments())
-check("Document.comments() returns the placed threads in-process",
-      kind == "ok" and {c["id"]: c["placement"] for c in got}["span"] == "text", f"{kind}")
-gcomments.drive_api = REAL_DRIVE_API
-
-# Generated documents, each written twice – as the Docs API describes it and as the DOCX export
-# would – with the true tab and index of every export position known, so a thread placed a tab or
-# an index off fails even where its text is empty. Empty paragraphs are frequent on purpose: runs
-# of them at tab edges are what paired paragraphs across a boundary once.
-import random  # noqa: E402
-
-ALPHABET = ["a", "Umsatz", " ", "ü", "🚀", "\t", chr(11), "𝔘"]
-
-
-def generated(rng):
-    # known: per export paragraph, None or (tab, index at each offset)
-    tabs, body, known = [], [], []
-    for t in range(rng.randint(1, 3)):
-        tab, content, at = f"t.{t}", [], 1
-        body.append(("title", f"Tab {t}"))
-        known.append(None)
-        for _ in range(rng.randint(1, 6)):
-            in_cell = rng.random() < 0.15
-            if in_cell:
-                table_at, at = at, at + 3          # the table, its row and its cell open
-            tokens = [] if rng.random() < 0.35 else [
-                rng.choice(ALPHABET) if rng.random() < 0.85 else rng.choice(["img", "page"])
-                for _ in range(rng.randint(1, 8))]
-            parts, xml, idx = [], [], [at]     # idx: the index at each character offset
-            for token in tokens:
-                if token in ("img", "page"):
-                    parts.append({"inlineObjectElement" if token == "img" else "pageBreak": {}})
-                    xml.append((token,))
-                    idx.append(idx[-1] + 1)
-                else:
-                    parts.append(token)
-                    xml.append({"\t": ("tab",), chr(11): ("br",)}.get(token, token))
-                    idx += [idx[-1] + gdocs.utf16_len(token[:n + 1]) for n in range(len(token))]
-            para = runs(at, *parts, "\n")
-            at = para["endIndex"]
-            if in_cell:
-                at += 1
-                content.append({"startIndex": table_at, "endIndex": at, "table": {"tableRows": [
-                    {"tableCells": [{"content": [para]}]}]}})
-            else:
-                content.append(para)
-            body.append(("cell", xml) if in_cell else xml)
-            known.append((tab, idx))
-        tabs.append({"tabProperties": {"tabId": tab, "title": f"Tab {t}"},
-                     "documentTab": {"body": {"content": content}}})
-    return {"title": "Generiert", "tabs": tabs}, body, known
-
-
-def with_marks(item, marks):
-    """A body item with ("S"|"E", id) parts put in at their character offsets."""
-    xml = item[1] if isinstance(item, tuple) else item
-    out, offset = [], 0
-    for part in xml:
-        out += marks.get(offset, [])
-        width = len(part) if isinstance(part, str) else 1
-        if isinstance(part, str) and width > 1:
-            for n, ch in enumerate(part):
-                out += marks.get(offset + n, []) if n else []
-                out.append(ch)
-        else:
-            out.append(part)
-        offset += width
-    out += marks.get(offset, [])
-    return ("cell", out) if isinstance(item, tuple) else out
-
-
-misplaced, unplaced, total = [], 0, 0
-for seed in range(400):
-    rng = random.Random(seed)
-    generated_doc, body, known = generated(rng)
-    real = [n for n, k in enumerate(known) if k is not None]
-    marks, entries, threads, want = {}, [], [], {}
-    for cid in range(rng.randint(1, 4)):
-        tab = known[rng.choice(real)][0]
-        mine = [n for n in real if known[n][0] == tab]
-        p0, p1 = (sorted(rng.sample(mine, 2)) if len(mine) > 1 and rng.random() < 0.3
-                  else [rng.choice(mine)] * 2)
-        o0 = rng.randint(0, len(known[p0][1]) - 1)
-        o1 = rng.randint(o0 if p0 == p1 else 0, len(known[p1][1]) - 1)
-        marks.setdefault(p0, {}).setdefault(o0, []).append(("S", str(cid)))
-        marks.setdefault(p1, {}).setdefault(o1, []).append(("E", str(cid)))
-        created = f"2026-09-14T12:{cid:02d}:00"
-        entries.append((str(cid), created, f"g{cid}", f"{cid + 100}", None))
-        threads.append(thread(f"g{cid}", created + ".000Z", f"g{cid}"))
-        want[f"g{cid}"] = (tab, known[p0][1][o0], known[p1][1][o1])
-    marked = [item if known[n] is None else with_marks(item, marks.get(n, {}))
-              for n, item in enumerate(body)]
-    for c in gdocs.place_doc_comments(threads, gdocs.docx_comments(docx_export(marked, entries)),
-                                      generated_doc):
-        total += 1
-        if c["placement"] != "text":
-            unplaced += 1
-        elif (c["tab_id"], c["start"], c["end"]) != want[c["id"]]:
-            misplaced.append((seed, c["id"], (c["tab_id"], c["start"], c["end"]), want[c["id"]]))
-check(f"on {total} threads in 400 generated documents, every one lands on the tab and index "
-      f"it was put on", not misplaced and not unplaced,
-      f"{len(misplaced)} misplaced, {unplaced} unplaced, first {misplaced[:1]}")
 
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

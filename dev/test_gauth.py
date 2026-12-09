@@ -802,7 +802,8 @@ def imported(node):
 late = []
 for name in ("gsheets.py", "gdocs.py", "gcomments.py", "auth.py"):
     order = [module for node in top_level(name) for module in imported(node)]
-    google = next(i for i, module in enumerate(order) if module.startswith("google"))
+    google = next((i for i, module in enumerate(order) if module.startswith("google")),
+                  len(order))
     ours = next((i for i, module in enumerate(order) if module in ("gauth", "gcomments")),
                 len(order))
     if ours > google:

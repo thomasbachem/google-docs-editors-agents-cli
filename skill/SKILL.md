@@ -97,11 +97,10 @@ In Sheets:
   charts, merges - and counts duplicates, which is how a job run twice stacks rules
   invisibly until the sheet crawls.
 - **`comments` lists the open threads with the cell each is on**; `reply`, `resolve` and
-  `reopen` take the id it prints. Trust a cell printed bare; one followed by a remark in
-  brackets is in doubt, and a thread whose row or column was deleted says so rather than
-  pointing at A1. Nothing creates a comment on a cell - Google does not show one made that
-  way - so use `note` to put a remark on the cell itself, or reply to a thread already
-  there. A comment moves only with its cell - a `cutPaste` through `batch` carries both.
+  `reopen` take the id it prints, and `comment` starts a thread on one cell, its marker
+  shown there as if typed. A thread whose row, column or tab was deleted says so. A `note`
+  also shows on its cell but takes no replies. A comment moves only with its cell - a
+  `cutPaste` through `batch` carries both.
 
 In Docs:
 
@@ -116,8 +115,8 @@ In Docs:
   indices, so one `index` read still covers every range.
 - **`comments` lists the open threads with the text each is on,** its tab as `--tab=` takes
   it and its index range, current as of that read; `reply`, `resolve` and `reopen` take the
-  id. A thread whose text was deleted says so, and a resolved one has no known place. Nothing
-  creates a comment on text - Google does not show one made that way.
+  id, and `comment` starts a thread on an index range - read `index` first, as for any edit.
+  A thread whose text was deleted says so.
 
 ## Going further
 

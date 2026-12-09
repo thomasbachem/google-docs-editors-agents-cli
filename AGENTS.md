@@ -1,6 +1,6 @@
 # Working on this repo
 
-Two CLIs over the Google Sheets and Docs APIs, plus Drive for their comments. `README.md`
+Two CLIs over the Google Sheets and Docs APIs, comment threads included. `README.md`
 covers setup and credentials, `REFERENCE.md` the measured behaviour of the APIs. Adding Slides or
 Forms is a scope in `auth.py`, a module beside these two, and one browser consent for everybody
 already installed – `require_scope` prints that instead of Google's 403.
@@ -16,7 +16,7 @@ and worth reading before you add a flag.
 | `gsheets`, `gdocs` | `/bin/sh` wrappers – self-locating through symlinks, so the directory can be renamed and they can go on `PATH` |
 | `gsheets.py`, `gdocs.py` | the two CLIs |
 | `gauth.py` | shared token handling, flag parsing, retries, error formatting, the IPv6/IPv4 race |
-| `gcomments.py` | the Drive comment threads both share – each CLI places them from an export of its own |
+| `gcomments.py` | the comment threads both share – each CLI places them by their anchors, on a cell or an index range |
 | `auth.py` | one-time browser consent |
 | `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
 | `scratch.local` | your own scratch surface ids, untracked – see **Leave the scratch surfaces empty** |
@@ -63,11 +63,8 @@ Putting them back:
 - Hidden rows outlive the collapsed group that hid them, so `reset --sizes` after ungrouping
 - A document tab: `gdocs delete <doc> 1 <end index - 1>`, per tab, reading the end index from
   `gdocs index` each time
-- Comments: `gsheets comments --all <sheet>` or `gdocs comments --all <doc>`, then
-  `sheet.drive().comments().delete(fileId=sheet.id, commentId=…).execute()` per id – `doc.drive()`
-  likewise. A comment on a cell or on text can only be made by hand in the editor, so whatever a
-  check needed, someone made – delete it. Deleted ones linger as empty entries under
-  `includeDeleted`, which nothing removes
+- Comments: `gsheets comments --all <sheet>` or `gdocs comments --all <doc>`, then one
+  `batch` of `{"deleteComment": {"commentId": "…"}}` per id – a thread made in the editor too
 
 `gsheets delete-rows` is structural: it shrinks the grid rather than blanking cells, so restore the
 count with `appendDimension` through `gsheets batch`, or with `insert-rows` at a given position.

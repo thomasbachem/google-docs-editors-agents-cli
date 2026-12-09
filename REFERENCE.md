@@ -141,100 +141,55 @@ neither are dimension groups — for a different reason: deleting one by its ran
 rather than removing a copy. Every delete shape that *is* emitted was applied to a real duplicate
 and checked.
 
-## Comments: which cell, and when that can be trusted
+## Comments: which cell
 
-Comment threads – the side panel, not cell notes – are Drive objects, and Drive does not say where
-they are. Every anchor on a spreadsheet reads `{"type":"workbook-range","uid":0,"range":"<n>"}`:
-`uid` was 0 on all of them, and none of the numbers appears anywhere in the spreadsheet's Sheets
-metadata. Measured on 2026-09-14, on a real sheet with 11 threads and on the scratch sheet.
+Comment threads – the side panel, not cell notes – come from the Sheets API itself since
+2026-09-30, when Google made them generally available. `spreadsheets.get` with
+`commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED` returns `comments`, each thread with its
+`anchorId`, `status`, `plainTextQuote`, head post and replies, and every sheet's
+`commentAnchors`, each an anchor id with a `GridRange`. The ids are Drive's: a thread's
+`commentId` is its Drive id, and its anchor the `{"type":"workbook-range","uid":0,"range":"…"}`
+Drive reports, which until then no Sheets read resolved. Client libraries before 2.201.0 refuse
+the parameter as unexpected, and 2.201.0 needs Python 3.10 – on Apple's 3.9 pip stops at 2.198.0 –
+so the tools add it to the request's URI themselves.
 
-`gsheets comments` therefore reads the cell off an **XLSX export**, whose
-`xl/threadedComments/*.xml` carries each thread's `ref`, its creation time and a `done` flag. The
-export's thread ids are unrelated to Drive's and regenerated on every export, so the join is on
-creation time: Drive's `2026-09-07T14:21:18.389Z` is the export's `2026-09-07T14:21:18.00`, UTC and
-truncated. Text breaks a tie within one second. Across both sheets every thread matched exactly one
-entry.
+What held, measured on 2026-10-11 on the scratch sheet, the Comments pane checked in the editor:
 
-What held, each checked by moving the sheet under the comments and exporting again:
-
-| Change | XLSX export | ODS export |
+| Change | The anchor | Comments pane |
 |---|---|---|
-| rows inserted above | follows (B5 -> B8) | follows |
-| rows sorted | follows the row | – |
-| row moved with `moveDimension` | follows (B4 -> B7) | follows |
-| cell moved with `cutPaste` | follows (B2 -> D2) | follows |
-| thread resolved | `done="1"`, always equal to Drive's `resolved` | **omitted** |
-| comment made on a range C8:D9 | one cell, D9 | – |
-| **the comment's row deleted** | **A1** | where the row collapsed, on the row below (B5, then B7 after 2 rows inserted above) |
-| **the comment's column deleted** | **A1** | where the column collapsed, on the column to its right (H5) |
+| rows inserted above | follows (B3 -> B5) | – |
+| cell moved with `cutPaste` | follows (E7 -> G7, then F7 when column D went) | – |
+| thread resolved | keeps its range | – |
+| a second thread on the same cell | an anchor of its own, the same range | – |
+| **the comment's row deleted** | stays on its tab, the range empty (`startRowIndex` = `endRowIndex`) | `Tabellenblatt1 · Zeile weg`, no cell |
+| **the comment's column deleted** | likewise, the columns empty | `Tabellenblatt1 · Spalte weg` |
+| **the comment's tab deleted** | on no tab at all | "Originalinhalt gelöscht" |
+| comment made in the editor on C2:D3 | one cell, C2 | `Tabellenblatt1 · C2` |
+| comment made through Drive, no anchor | no `anchorId` | "Originalinhalt gelöscht" |
 
-Both moves showed in the Sheets interface too: the marker sat on the new cell, and the Comments pane
-headed each thread with it (`Tabellenblatt1 · D2 · ① Cut and pasted`, the last part the quoted
-snapshot). A cut is therefore how a comment moves at all – its cell's content moves with it.
+So `comments` is one read, and a deleted row, column or tab is a fact of the read rather than a
+guess – until then the tools placed threads through an XLSX and an ODS export, where an orphan
+showed as A1. `plainTextQuote` arrives HTML-escaped (`Zusammen &amp; &lt;&#252;&gt;`), the posts
+do not. The read is not paged: 250 threads made on the scratch sheet in one `batchUpdate` all came
+back in one read, with no page token beside them (measured 2026-12-09), and so did 250 threads on
+one passage of the scratch document.
 
-The last two rows are the trap. Drive keeps the orphaned thread open and marks nothing, and A1 looks
-like a real cell – the Sheets interface shows the thread on no cell at all, and its Comments pane
-leaves the cell out of the heading (`Tabellenblatt1 · · ③ Orphan by column`). The ODS export is
-what catches it: it agreed with the XLSX export on every genuine open comment compared – 11
-comments, 21 comparisons across moves – and disagreed on every orphan in every export taken after
-its cell went, 8 readings of 5 orphans. Four lost their row and one its column; two carried a reply
-(one typed, one through the API) and one an @mention. Still a pattern rather than a law. `comments`
-exports both, and reports a thread whose exports disagree that way as deleted.
+**Creating** a thread is `insertComment` in a `batchUpdate`: a `GridCoordinate` and the text. The
+marker shows on that cell and the pane heads the thread with tab, cell and quote, as for one typed
+there – checked on two cells. A coordinate on the covered half of a merge (F2 of E2:F2) is accepted
+too, listed in the pane as F2 and shown on no cell, which is why `comment` refuses one. Past the
+grid it is refused: `GridCoordinate.rowIndex[5000] is after last row in grid[996]`.
 
-`comments` finds a thread in the ODS export by its first line, which replies and mentions leave
-alone: a thread is one annotation there – its text, `-Thomas Bachem`, then each reply followed by
-its author – and a mention reads `@mail@thomasbachem.com` as in Drive and the XLSX export.
+**Answering** is `addCommentReply`, with `content`, or with `commentAction` `RESOLVE` or `REOPEN`
+and the text optional. Google takes a resolve on a thread already resolved, adding another status
+line each time – as it did through Drive – so `resolve` and `reopen` read the state first and send
+nothing when it is already there. `deleteComment` removes a thread its requester started, one made
+in the editor included.
 
-Two limits on that check:
+None of it needs Drive: reading, creating and answering all worked with a token narrowed to
+`spreadsheets`, and as a commenter on another account's spreadsheet – Drive's `canEdit` false.
 
-- **Resolved threads are absent from the ODS export**, so a resolved thread on A1 cannot be told
-  from a resolved orphan. It is reported as unconfirmed rather than guessed.
-- **The ODS export holds one comment per cell**, the newest. The Sheets interface showed one thread
-  per cell, and the only second thread on a cell seen was one made through the API.
-
-`quotedFileContent` – the text of the cell a comment was made on – would be the obvious other clue,
-and is not one: it is a snapshot, unchanged after the cell was rewritten. It is printed for a thread
-whose cell is in doubt, as what the cell *used to* say. It arrives HTML-escaped (`&#216;`). Drive's
-`resolved` field can be absent rather than `false` on a thread never resolved – it was on the
-scratch sheet's, not on the real sheet's – so it is read with a default.
-
-**Tab names cannot be taken from either export.** The XLSX one strips `: \ / ? * [ ]` and cuts a
-name to 31 characters – `Plan: Q1/Q2 [Entwurf]? *mit sehr langem Tabnamen*` became `Plan Q1Q2
-Entwurf mit sehr lang` – and when that makes two names alike it renames the second
-`Tabellenblatt2`. The ODS one strips the same characters and keeps the length. Both list every
-tab, hidden ones included, in the spreadsheet's own order, so `comments` takes the names from one
-Sheets read and lines the exports up by position.
-
-A listing is three Drive calls and that one Sheets read, all reads. Not yet measured: how the
-exports fare on a large workbook, where Google documents a size limit. A failed export is reported
-rather than failing the listing: without the XLSX one the threads have no cell, without the ODS
-one they keep theirs and no A1 can be confirmed or found to be a deleted cell.
-
-Reading the exports alone needs no Drive scope at all:
-`docs.google.com/spreadsheets/d/<id>/export?format=xlsx` and `format=ods` both answered a token
-holding only `spreadsheets`. But that is an undocumented web endpoint, and without Drive there are
-no thread ids to reply to.
-
-**Writing** is a reply: `replies.create` with `content`, or with `action: "resolve"`/`"reopen"`,
-where a resolve needs no text. All three show in the Sheets interface at once. Google also takes a
-resolve on a thread already resolved, and a reopen on one already open, adding another status line
-each time – so `resolve` and `reopen` read the thread's state first and send nothing when it is
-already there, which keeps a script run twice from littering every thread it touched. After a
-reopen, the XLSX export lists the resolve and reopen as replies in the account's language ("Als
-geklärt gekennzeichnet", "Erneut geöffnet"), which is why replies are read from Drive, where they
-carry `action`, and never from the export.
-
-**Creating** a comment on a cell does not work, which is why there is no command for it. A new
-comment given an existing thread's anchor lands on that cell in both exports and is not shown on it
-in the Sheets interface; one given no anchor lands on A1 in both and shows no marker. It does appear
-in the Comments pane – headed "Originalinhalt gelöscht", *original content deleted*, which tells a
-reader something was removed rather than that the comment was never on a cell – and is not even
-how a real orphan is headed, which keeps its tab and quoted text. Google's Drive
-guide says as much – the editors "don't render comments created with the Drive API anchored to
-content; they treat these comments as unanchored comments" – and calls anchors immutable, so
-`comments.update` cannot move one either.
-
-What does show on a cell is a **note**, written through the Sheets API with `repeatCell` and
+What does show on a cell besides is a **note**, written through the Sheets API with `repeatCell` and
 `fields: "note"` – `gsheets note` for one range, `note-many` for several in one call, `""` to
 clear. Measured on the scratch sheet, the single-cell, multi-line and merge notes also checked by
 hovering: a single cell, a range and a multi-line note all land, and a note on the covered half
@@ -245,68 +200,44 @@ is not a thread: nothing replies to it or resolves it.
 
 ## Comments in a document: which text
 
-Measured on 2026-09-14 on the scratch document, with 9 threads made by hand across both tabs. A
-document's anchor reads `kix.yezgapnvz1yj`, and none of those ids appears in `documents.get`, tab
-content included. What the exports carry:
+`documents.get` with the same parameter returns `comments`, and each tab's
+`documentTab.commentAnchors`, a map from anchor id to its `ranges` – indices counted in UTF-16, as
+every other index. It refuses unless inline suggestions are asked for too: `Comments may only be
+explicitly included if inline suggestions are also explicitly requested`, so the read sets
+`suggestionsViewMode=SUGGESTIONS_INLINE`, whose indices are the ones an edit addresses. The first
+tab's ranges carry no `tabId`; the second's do.
 
-| Format | Where a comment sits |
+Measured on 2026-10-11 on the scratch document:
+
+| Case | The anchor |
 |---|---|
-| DOCX | `commentRangeStart` and `commentRangeEnd` around the text, `w:date` to the second; a reply is an entry of its own, its parent named in `commentsExtended.xml` |
-| ODT | `office:annotation` and `office:annotation-end`, dated to the second – 3 MB for a few lines |
-| HTML, plain text | a `[a]` reference per thread, and its text – in plain text the reference follows the commented text |
-| Markdown, RTF, EPUB | nothing |
+| after an emoji | the range in UTF-16, exactly |
+| across two paragraphs | one range over both, the quote holding the `\n` |
+| in a table cell | the cell's text |
+| in the second tab | in that tab's `commentAnchors` |
+| in a footnote | in its tab's, with the footnote's `segmentId`, counted within the footnote |
+| paragraph inserted above | follows |
+| text inserted right before the word (`Neuer ` before `Anker`) | on `Anker` alone |
+| the word replaced (`Wort` -> `Neuwort`) | widens to `Neuwort`; the quote keeps `Wort` |
+| thread resolved | keeps its range |
+| **the sentence deleted** | gone from every tab, the thread still open |
+| comment made in the editor on `Absatz` | its range, [41, 47) |
+| comment made through Drive, no anchor | no `anchorId` |
 
-Every tab is in the one export, each preceded by a paragraph styled Title holding its name. What
-else stands in a paragraph was measured by inserting it through the API and exporting:
+The Docs pane heads a thread whose text was deleted "Originalinhalt gelöscht", measured before.
+`comments` prints the text a range holds now and the quote where the two differ – but Google trims
+the quote, not the range: a thread on `weite ` is quoted `weite`.
 
-| In the document | Docs API | DOCX export |
-|---|---|---|
-| inline image | `inlineObjectElement`, one index | `w:drawing` around `wp:inline`, in place |
-| footnote mark | `footnoteReference`, one index | `w:footnoteReference`, in place |
-| page break | `pageBreak`, one index | `w:br w:type="page"`, in place |
-| soft line break | `\u000b` inside a text run | `w:br w:type="textWrapping"` |
-| person chip | `person`, one index, carrying the name | a link reading the name |
+**Creating** a thread is `insertComment` with a `range`, highlighted in the Docs interface as one
+made by hand (checked on two words). An empty range is not refused but widened to the word around
+it – [3, 3) became `Erste`, [1, 6) – which is why `comment` refuses one. Past the end:
+`Index 899 must be less than the end index of the referenced segment, 48.` Answering, resolving
+and deleting work as in a spreadsheet, and so does the scope: `documents` alone, and as a
+commenter, who may comment but not edit – `Write access is required, comment-only access is not
+sufficient`.
 
-`comments` reads the DOCX export, joins it to Drive on the creation second as for spreadsheets,
-splits it by those title paragraphs, and pairs each tab's paragraphs with the document's by their
-text – an image, footnote mark or page break counted as one character on both sides, a chip as its
-name – so a position becomes an index, counted in UTF-16 as the Docs API counts. Pairing tab by tab
-matters: aligned as one list, empty paragraphs closing one tab and opening the next can be paired
-across the boundary. On all 7 threads that still had a place after the edits below, including one
-after an emoji, one in a table cell, one in the second tab and one across two paragraphs, the text
-the Docs API holds at that range was the text the export marks. A second check used a real export
-of a document built through the API – a heading, a bullet list, a link, a person chip, an inline
-image, a footnote, a table, a word split by a bold run, two tabs – with comment markers put into
-its XML around 15 passages: each came back as the range the Docs API gives it. Where Google itself
-puts the markers around an image, a chip or a link was not part of that.
-
-What held, each checked by editing and exporting again, and in the Docs interface:
-
-| Change | Export | Docs interface |
-|---|---|---|
-| paragraph inserted above | range follows | highlight follows |
-| text inserted right before the word (`Neuer ` before `Anker`) | still `Anker` | on `Anker` alone |
-| `gdocs replace` of the whole word (`Altwort` -> `Neuwort`) | on `Neuwort` | on `Neuwort` – the pane's heading keeps `Altwort` |
-| reply through the API | unchanged | – |
-| **the sentence deleted** | **thread absent** | the pane heads it "Originalinhalt gelöscht" |
-| **thread resolved** | **absent from DOCX, ODT and plain text** | – |
-
-Drive keeps the deleted one open, its quote unchanged, so `comments` reports an open thread the
-export lacks as deleted – measured once, on a deleted sentence. A resolved one leaves no position
-in the DOCX, ODT or plain-text export, so only what it was made on is printed. The pane heads a
-thread with its tab and the text it was made on, so it can name text the document no longer holds.
-
-Not measured: where the export puts a comment made on a chip, an image or a footnote mark, a
-comment in a header, a footer or a child tab, or beside a suggestion; how a floating image, a rich
-link, a date chip or a table of contents export; and how a document of a single tab exports – it,
-and one whose title paragraphs are not found in order, is paired with the document as one list. A
-paragraph the export spells differently from the document gets the whole paragraph's range and
-says the exact one is unconfirmed, provided the text the thread is on appears in it; otherwise the
-thread is reported as unknown. Where the two sides differ in how many paragraphs a stretch holds, a
-text occurring twice in it pairs with neither copy, and a thread on it is unknown rather than
-guessed. A resolved thread is never matched, the export carrying none, and two open threads made
-in the same second are told apart by their text, so one whose text was deleted cannot take the
-place of the other. A listing is three calls: the threads, the export and the document.
+Not measured: a comment on a chip, an image or a footnote mark, or in a header, a footer or a child
+tab – the code reads a child tab's anchors as it reads any tab's.
 
 ## Smart chips
 
@@ -482,10 +413,12 @@ sheet.clear("Tab!A1:Z100", "Andere!A1:D9") # values only, one call for both
 sheet.cells("Tab!A1:C9", fields="sheets.data.rowData.values(effectiveValue)")
 sheet.notes({"Tab!B7": "Prüfen", "Tab!C9": ""})  # several notes in one call, "" clears
 sheet.comments()                           # every thread, with its tab and cell
+sheet.comment("Tab!B7", "Bitte prüfen")    # a thread of its own on one cell
 
 doc = Document(url_or_id, tab="t.0")
 doc.append("Text")
 doc.comments()                             # every thread, with its tab, index range and text
+doc.comment(19, 27, "Quelle?")             # a thread on [19, 27) of the tab
 ```
 
 Importing is not enough on its own: the interpreter running your script has to be
