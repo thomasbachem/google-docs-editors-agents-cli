@@ -225,11 +225,13 @@ actually been used on.
 
 - **Claude Code** – and anything else with a shell, a CI job or a cron entry – has all three the
   moment `install` has run. Probe with `command -v gsheets` rather than hunting for a checkout.
-- **Cowork** has a shell and a network, so the token is the only open question. Mount or upload it
-  and it works.
-- **The claude.ai app** cannot run a command at all. Its Drive connector writes no cell, so an edit
-  there goes through the Sheets and Docs connectors where they are connected, else the Sheets
-  interface – **Why not the connector** has the measurements.
+- **The Claude app** – Anthropic describes any conversation but an incognito one as able to run code
+  since Cowork and chat became one Claude; on an account still split between them, that is a Cowork
+  task. Either way the token is the only open question – mount or upload it and it works – and the
+  local checkout is reachable only while Claude Desktop is open.
+- **An incognito chat, or a chat on a split account,** cannot run a command at all. Its Drive
+  connector writes no cell, so an edit there goes through the Sheets and Docs connectors where they
+  are connected, else the Sheets interface – **Why not the connector** has the measurements.
 
 ## Installing the skill
 

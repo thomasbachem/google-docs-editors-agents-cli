@@ -44,7 +44,9 @@ If the folder is not reachable, ask for it rather than telling the person to rec
 and start over. Request the directory holding `gsheets.py` through this surface's
 folder-access tool - `mcp__cowork__request_cowork_directory` in Cowork,
 `mcp__ccd_directory__request_directory` in the Claude Code desktop app - passing the
-path, so what they see is that exact folder and one approval.
+path, so what they see is that exact folder and one approval. A surface with no
+folder-access tool at all, deferred ones included, has nothing to ask with: fall back
+at once.
 
 Propose a path you have some reason to believe: one you were told, or one this file
 names where it does. Not one read off a folder's name - an ungranted folder lists its
@@ -54,13 +56,13 @@ prompting, the grant confirms nothing about whether you asked for the right plac
 check `gsheets.py` is there. Grants are per session: this recurs, and is not a sign
 something is broken.
 
-Only once they decline, or an install fails, fall back - and know what the fallback
-reaches: Claude's Drive connector reads a file and renames it, but writes no cell. The
-Sheets and Docs connectors beside it do write, where connected - with none of the checks
-these commands make, so a value string is parsed in the sheet's locale without warning
-("1.5" on a German sheet becomes 1 May). Without them, an edit needs the Sheets interface.
-Say which route you took: a detour nobody was told about is how this stays broken for
-weeks.
+Only once they decline, an install fails, or there is nothing to ask with, fall back -
+and know what the fallback reaches: Claude's Drive connector reads a file and renames
+it, but writes no cell. The Sheets and Docs connectors beside it do write, where
+connected - with none of the checks these commands make, so a value string is parsed
+in the sheet's locale without warning ("1.5" on a German sheet becomes 1 May). Without
+them, an edit needs the Sheets interface. Say which route you took: a detour nobody was
+told about is how this stays broken for weeks.
 
 ## Using it
 
