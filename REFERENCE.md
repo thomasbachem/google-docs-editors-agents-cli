@@ -369,6 +369,37 @@ field was set on a profile signed in without sync too – `is_consented_primary_
 Chrome Beta's (measured 2026-12-09). Reading a profile other than `Default` is unmeasured, as this
 Mac's Chrome has no other; if its cookies did not decrypt, the key refusal above would say so.
 
+## Exporting a tab
+
+`gsheets export` downloads the PDF link Drive's API itself hands out in a file's `exportLinks`
+(`https://docs.google.com/spreadsheets/export?id=…&exportFormat=pdf`), with the print dialog's
+options added as parameters. The link is Drive's; the options are documented nowhere, so each was
+measured on 2026-12-05 against the scratch sheet:
+
+| Asked for | What came back |
+|---|---|
+| A token narrowed to `spreadsheets` | the same bytes as the full token's – no Drive scope needed |
+| `gid=<sheetId>` | that tab alone; the `/spreadsheets/d/<id>/export?format=pdf` form gives identical bytes |
+| `range=A1:B10` | that range alone |
+| No options | US Letter portrait, already fitted to the width – `fitw=true` alone changed no byte |
+| `size=A4&portrait=false`, margins `0.3`, `printtitle` and `sheetnames` `false`, `pagenum=UNDEFINED` | A4 landscape (842x595 pt), no title, tab name or page numbers |
+| `scale=4` | the whole tab shrunk onto one page – 120 rows went from 3 pages to 1 |
+| `gridlines=true` or `false` | the light grid shown or left out |
+| A hidden tab | HTTP 200 and a blank 993-byte PDF, with `range` too – a visible empty tab gives 1,206 bytes |
+| Downloads back to back | HTTP 429 after two to five, an HTML "too many requests" page from the redirect target on `googleusercontent.com`, lifting within about 15 s – one download every 5 s for 50 s, or every 10 s for 75 s, never drew it |
+
+So `export` asks for A4 landscape with gridlines as the tab shows them, a PDF fitted to the width.
+It refuses a hidden tab up front, from the same read that finds the gid, and waits out a 429 – 5,
+10, then 15 s, each wait announced. Seven downloads fired back to back in one process all landed
+that way, none waiting longer than 15 s. Drive's own `files.export` is the documented route but takes
+no tab: it renders every visible tab of the spreadsheet with default options.
+
+A PNG goes through Quick Look (`qlmanage -t -s 2000`), which renders a PDF's first page from its
+vectors, crisp at any size, in about 0.2 s. `sips` is the obvious first try and the wrong one: it
+rasterizes at 72 dpi and only enlarges that, so text at 2000 px is a blur. Since only the first page
+renders, a PNG asks for `scale=4`. Without Quick Look a PDF serves the same check – Claude's own
+file reading renders a PDF's pages as images alongside their text.
+
 ## Three locale conventions in one call
 
 A `de_DE` workbook runs three different conventions at once, and two of them point opposite ways.
@@ -539,6 +570,7 @@ sheet.comments()                           # every thread, with its tab and cell
 sheet.comment("Tab!B7", "Bitte prüfen")    # a thread of its own on one cell
 sheet.versions()                           # the version history, names included (OAuth, anywhere)
 sheet.name_version("Vor dem Umbau")        # name the current version (macOS + Chrome; "", rev= clears)
+sheet.export("Tab!A1:H40")                 # the PDF the editor would print, as bytes
 
 doc = Document(url_or_id, tab="t.0")
 doc.append("Text")

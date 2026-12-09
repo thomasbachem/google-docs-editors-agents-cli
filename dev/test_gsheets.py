@@ -26,6 +26,7 @@ import gauth  # noqa: E402
 import httplib2  # noqa: E402
 import gcomments  # noqa: E402
 import gsheets  # noqa: E402
+import gversions  # noqa: E402
 
 calls = []
 fails = []
@@ -1256,6 +1257,214 @@ check("the merge check rides on the tab read, costing no call of its own",
       [c[0] for c in calls] == ["get", "batchUpdate"] and "merges" in calls[0][1]["fields"],
       str([c[0] for c in calls]))
 
+
+print("\n=== export ===")
+
+
+class Tabs(Sheets):
+    """Three tabs for `export`: a plain one, one hiding its gridlines, a hidden one."""
+
+    def get(self, **kw):
+        calls.append(("get", kw))
+        return Exec({"sheets": [
+            {"properties": {"title": "Tab1", "sheetId": 7}},
+            {"properties": {"title": "Ohne Gitter", "sheetId": 8,
+                            "gridProperties": {"hideGridlines": True}}},
+            {"properties": {"title": "Vorschau", "sheetId": 9, "hidden": True}}]})
+
+
+# Two page objects beside the page tree's own /Pages, as Google writes them uncompressed.
+PDF = (b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 2 >>\n2 0 obj << /Type /Page >>\n"
+       b"3 0 obj << /Type /Page >>\n%%EOF")
+
+
+class Download:
+    def __init__(self, status=200, body=PDF, kind="application/pdf"):
+        self.status_code, self.content = status, body
+        self.headers = {"content-type": kind}
+
+
+class Downloads:
+    """Answers the export from a script of replies, the last one repeating."""
+
+    def __init__(self, *answers):
+        self.answers, self.gets = list(answers), []
+
+    def get(self, url, params=None, timeout=None):
+        self.gets.append((url, params))
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+@contextlib.contextmanager
+def downloads(*answers, ql=None):
+    """The download seam swapped for a fake, the 429 waits zeroed, Quick Look at `ql`."""
+    fake = Downloads(*(answers or (Download(),)))
+    real = (gversions.oauth_session, gsheets.EXPORT_WAITS, gsheets.QLMANAGE)
+    gversions.oauth_session = lambda: fake
+    gsheets.EXPORT_WAITS = (0, 0, 0)
+    if ql is not None:
+        gsheets.QLMANAGE = ql
+    try:
+        yield fake
+    finally:
+        gversions.oauth_session, gsheets.EXPORT_WAITS, gsheets.QLMANAGE = real
+
+
+def picked(p):
+    """The download parameters that differ between exports, for a check's detail."""
+    return {k: p[k] for k in ("gid", "range", "fitw", "scale", "gridlines") if k in (p or {})}
+
+
+out_pdf = os.path.join(SCRATCH, "tab.pdf")
+with downloads() as dl:
+    out, err = run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
+params = dl.gets[0][1] if dl.gets else {}
+with open(out_pdf, "rb") as f:
+    written = f.read()
+check("export writes the PDF it downloaded and names its page count",
+      written == PDF and "2 page(s)" in out and LAST_EXIT is None, out.strip() or str(LAST_EXIT))
+check("export downloads the tab by its gid, fitted to the width, gridlines on as in the editor",
+      len(dl.gets) == 1 and params.get("gid") == 7 and params.get("exportFormat") == "pdf"
+      and params.get("fitw") == "true" and params.get("gridlines") == "true"
+      and "range" not in params and "scale" not in params, str(picked(params)))
+check("export learns whether the tab is hidden from the same read that finds its gid",
+      [c[0] for c in calls] == ["get"] and "hidden" in calls[0][1]["fields"],
+      str([c[1].get("fields") for c in calls]))
+
+with downloads() as dl:
+    run(["gsheets", "export", "ID", "Ohne Gitter", out_pdf], sheets=Tabs())
+check("export leaves the gridlines off a tab that hides them",
+      dl.gets and dl.gets[0][1].get("gridlines") == "false" and dl.gets[0][1].get("gid") == 8,
+      str(picked(dl.gets[0][1] if dl.gets else {})))
+
+for target, expect in (("Tab1!$A$1:C12", "A1:C12"), ("'Tab1'!B2:D4", "B2:D4"),
+                       ("Tab1!h40:a1", "A1:H40"), ("Tab1!C3", "C3:C3")):
+    with downloads() as dl:
+        run(["gsheets", "export", "ID", target, out_pdf], sheets=Tabs())
+    got = dl.gets[0][1] if dl.gets else {}
+    check(f"export sends {target} as the tab's gid plus range {expect}",
+          got.get("gid") == 7 and got.get("range") == expect, str(picked(got)))
+
+with downloads() as dl:
+    run(["gsheets", "export", "ID", "'Ohne Gitter'", out_pdf], sheets=Tabs())
+got = dl.gets[0][1] if dl.gets else {}
+check("export takes a tab name quoted as A1 quotes it, with no cells after it",
+      got.get("gid") == 8 and "range" not in got, str(picked(got)) or str(LAST_EXIT))
+
+for target, words, why in (("Vorschau", ("hidden", "blank page"), "a hidden tab"),
+                           ("Nichts", ("no tab named 'Nichts'", "'Tab1'"), "an unknown tab")):
+    with downloads() as dl:
+        run(["gsheets", "export", "ID", target, out_pdf], sheets=Tabs())
+    check(f"export refuses {why} with the reason and downloads nothing",
+          all(w in str(LAST_EXIT) for w in words) and not dl.gets, str(LAST_EXIT)[:90])
+
+with downloads() as dl:
+    run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "tab.jpg")], sheets=Tabs())
+check("export refuses a format it cannot write before any call",
+      ".pdf or .png" in str(LAST_EXIT) and not calls and not dl.gets, str(LAST_EXIT))
+
+os.remove(out_pdf)
+with downloads(Download(429, b"<html>", "text/html"), Download(429, b"<html>", "text/html"),
+               Download()) as dl:
+    out, err = run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
+check("export waits out a throttled download, saying so each time, and then writes it",
+      len(dl.gets) == 3 and err.count("waiting") == 2 and os.path.exists(out_pdf),
+      err.strip().replace("\n", " | ")[:120])
+
+os.remove(out_pdf)
+with downloads(Download(429, b"<html>", "text/html")) as dl:
+    run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
+check("export gives up after its waits, naming the throttle, and writes nothing",
+      len(dl.gets) == 4 and "HTTP 429" in str(LAST_EXIT) and not os.path.exists(out_pdf),
+      str(LAST_EXIT)[:90])
+
+with downloads(Download(200, b"<html>login</html>", "text/html; charset=utf-8")) as dl:
+    run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
+check("export refuses an answer that is not a PDF, and writes nothing",
+      "not a PDF" in str(LAST_EXIT) and not os.path.exists(out_pdf), str(LAST_EXIT)[:90])
+
+with downloads() as dl:
+    run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "missing", "tab.pdf")],
+        sheets=Tabs())
+check("export reports a path it cannot write as one line, not a traceback",
+      str(LAST_EXIT).startswith("export: cannot write"), str(LAST_EXIT)[:90])
+
+# A write that fails partway – a full disk – must leave an earlier export whole.
+write_bytes = gsheets.write_bytes
+
+
+def half_then_full(path, data):
+    write_bytes(path, data[:10])
+    raise OSError(28, "No space left on device")
+
+
+with open(out_pdf, "wb") as f:
+    f.write(b"earlier export")
+gsheets.write_bytes = half_then_full
+try:
+    with downloads() as dl:
+        run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
+finally:
+    gsheets.write_bytes = write_bytes
+with open(out_pdf, "rb") as f:
+    kept = f.read()
+check("a write that fails partway leaves the earlier file whole and no part file behind",
+      kept == b"earlier export" and not os.path.exists(out_pdf + ".part")
+      and "No space left" in str(LAST_EXIT), f"{kept[:20]!r} {str(LAST_EXIT)[:60]}")
+
+# Stands in for Quick Look: logs its arguments, then renders by copying, as qlmanage names it.
+fake_ql = os.path.join(SCRATCH, "qlmanage")
+ql_log = os.path.join(SCRATCH, "ql.log")
+with open(fake_ql, "w") as f:
+    f.write(f'#!/bin/sh\necho "$@" > "{ql_log}"\ncp "$6" "$5/$(basename "$6").png"\n')
+os.chmod(fake_ql, 0o755)
+out_png = os.path.join(SCRATCH, "tab.png")
+with downloads(ql=fake_ql) as dl:
+    out, err = run(["gsheets", "export", "ID", "Tab1", out_png], sheets=Tabs())
+got = dl.gets[0][1] if dl.gets else {}
+with open(ql_log) as f:
+    ql_args = f.read().split()
+check("export renders a PNG fitted to one page, through Quick Look at the set width",
+      os.path.exists(out_png) and got.get("scale") == "4" and "fitw" not in got
+      and ql_args[:3] == ["-t", "-s", str(gsheets.PNG_WIDTH)], f"{picked(got)} {ql_args[:3]}")
+check("export says when a PNG kept only the first of several pages",
+      "first of 2 pages" in err, err.strip())
+
+with downloads(ql=os.path.join(SCRATCH, "no-quick-look")) as dl:
+    run(["gsheets", "export", "ID", "Tab1", out_png], sheets=Tabs())
+check("export refuses a PNG without Quick Look before downloading, pointing to a PDF",
+      "Quick Look" in str(LAST_EXIT) and ".pdf" in str(LAST_EXIT) and not dl.gets,
+      str(LAST_EXIT)[:90])
+
+silent_ql = os.path.join(SCRATCH, "qlmanage-silent")
+with open(silent_ql, "w") as f:
+    f.write("#!/bin/sh\nexit 0\n")
+os.chmod(silent_ql, 0o755)
+with downloads(ql=silent_ql) as dl:
+    run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "none.png")], sheets=Tabs())
+check("export notices when Quick Look exits cleanly yet renders nothing",
+      "rendered no PNG" in str(LAST_EXIT), str(LAST_EXIT)[:90])
+
+real_run = gsheets.subprocess.run
+
+
+def hung(*a, **k):
+    raise gsheets.subprocess.TimeoutExpired(a[0], k.get("timeout"))
+
+
+gsheets.subprocess.run = hung
+try:
+    with downloads(ql=fake_ql) as dl:
+        run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "hung.png")], sheets=Tabs())
+finally:
+    gsheets.subprocess.run = real_run
+check("a Quick Look that hangs ends in one line pointing to a PDF, and leaves no file",
+      "did not finish rendering" in str(LAST_EXIT) and ".pdf" in str(LAST_EXIT)
+      and not os.path.exists(os.path.join(SCRATCH, "hung.png"))
+      and not os.path.exists(os.path.join(SCRATCH, "hung.png.part")), str(LAST_EXIT)[:90])
+
+check("pdf_pages counts page objects, not the page tree",
+      gsheets.pdf_pages(PDF) == 2 and gsheets.pdf_pages(b"<html>") == 0)
 
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

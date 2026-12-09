@@ -98,6 +98,9 @@ In Sheets:
 - **`reset` is the destructive one.** It strips formatting, notes, validations, rich text
   and merges across a tab's whole grid, keeping only the values. `clear` empties cells
   and keeps formatting. Nothing here undoes either.
+- **`export` shows what a tab looks like** - a tab or a range as a PDF, or a PNG on
+  macOS, to check formatting by eye: read the file it writes. A hidden tab would export
+  blank, so it is refused - a preview copy has to stay visible while it is exported.
 - **`objects` sees what `get` and `cells` cannot** - conditional formats, row groups,
   charts, merges - and counts duplicates, which is how a job run twice stacks rules
   invisibly until the sheet crawls.
