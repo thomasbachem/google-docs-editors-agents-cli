@@ -37,19 +37,42 @@ strict validation dropdown and applied a currency format – in place, without t
 Where that is what you have and the file is your own, use it.
 
 Claude's Drive connector is a different shape: it reads file content and creates files, and its
-`update_file` changes a title and a parent. No content write exists, so an edit is not available by
-that route – which is why the skill below installs the commands rather than falling back to it.
+`update_file` changes a title and a parent, but no content. The Sheets and Docs connectors listed
+beside it in Claude's directory do write. All three are Google's own MCP servers, and the two that
+write take the same `batchUpdate` requests these commands send, through `update_spreadsheet` and
+`update_doc` (measured 2026-12-09).
 
 What no connector gives you is any of this, and it is why the commands exist:
 
 - **A shell wherever you are.** A connector runs inside one vendor's product. A command runs in CI,
   in cron, in a Makefile, and under whichever agent you are using this week.
+- **Reads sized for a context window.** `read_doc` returns the whole document as JSON, styles and
+  all – 12,650 characters for an empty document with two tabs – where `gdocs index` prints the text
+  with the indices an edit needs, 68 characters a tab (measured 2026-12-09). Every edit shifts those
+  indices, so that read comes again after each one.
 - **A script rather than a conversation.** Dozens of coordinated calls belong in a Python loop, not
   in a context window – `REFERENCE.md` has the module API.
 - **Something you can read first.** `--dry-run` prints the request and sends nothing, the code is
   here, and a version you pinned stays the version you pinned.
 
 Where both exist they compose: the connector's search finds the file, these edit it.
+
+## Google's AI Tools Addendum
+
+Google's [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools), last modified
+on 2026-11-24, says a tool that is or is driven by an AI agent must use a Google MCP server – the
+connectors above, or Google's own Workspace CLI. From 2027-02-01, Google's
+[usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers) hold external agents
+that call the REST APIs directly to the free Standard tier – for Sheets and Docs, the quota these
+commands already run on.
+
+These commands call the REST APIs, so an agent driving them falls under that rule. The Addendum
+amends Google's API Terms, which let Google suspend an API client's access when it believes the
+terms are breached. Whether and how Google applies that to your own tool on your own files, it does
+not say. The commands stay on REST for now, which narrows a document read by field mask, writes
+several value ranges in one request and serves comments outside Developer Preview – none of which
+the MCP servers do. They take the same requests, though (measured 2026-12-09), so the commands can
+move if REST access is ever restricted.
 
 ## Version history
 
@@ -204,9 +227,9 @@ actually been used on.
   moment `install` has run. Probe with `command -v gsheets` rather than hunting for a checkout.
 - **Cowork** has a shell and a network, so the token is the only open question. Mount or upload it
   and it works.
-- **The claude.ai app** cannot run a command at all. Its Drive connector reads a file and renames
-  it but writes no cell, so an edit there has to go through the Sheets interface – **Why not the
-  connector** has the measurements.
+- **The claude.ai app** cannot run a command at all. Its Drive connector writes no cell, so an edit
+  there goes through the Sheets and Docs connectors where they are connected, else the Sheets
+  interface – **Why not the connector** has the measurements.
 
 ## Installing the skill
 
@@ -225,8 +248,9 @@ home starts empty and the checkout is connected – which is every new Cowork ta
 holds it falls back to the Sheets interface, Claude's Drive connector writing no cell, and says
 which route it took, so a detour is never mistaken for the fast path.
 
-For a sentence rather than a skill, *Settings → Cowork → Global instructions* takes standing text
-that applies to every session.
+For a sentence rather than a skill, *Settings → Your Claude → Instructions* (*Settings → Account* in
+the older layout) takes standing text that applies to every conversation – where Cowork's *Global
+instructions* went when Cowork and chat became one Claude.
 
 ## Credentials
 
