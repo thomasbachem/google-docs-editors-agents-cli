@@ -86,6 +86,9 @@ covers every range.
 
 Transient failures (429, 5xx) are retried with backoff on every call;
 GAPI_RETRIES sets how many attempts (default 3, 0 disables, capped at 10).
+A write that went out and then timed out or lost its connection may have
+landed, so it is not sent again – an insert would land twice, a delete take
+the text after it – and the command says so instead.
 A 429 naming a per-minute quota is instead sat out with fixed announced pauses
 (GAPI_QUOTA_WAIT, default "20,40"; 0 turns it off).
 GAPI_STATS=1 prints what a run spent against those quotas as it exits, per

@@ -834,5 +834,78 @@ filters = [i for i, node in enumerate(body) if "filterwarnings" in ast.dump(node
 check("and gauth installs its filters before its own first Google import",
       len(filters) == 2 and max(filters) < google, f"{filters} < {google}")
 
+# --- a write that may have landed: sent once, while the rest retries as before ----
+print("\n--- a write sent once ---")
+import ssl  # noqa: E402
+
+import httplib2  # noqa: E402
+
+def bare(code):
+    """A plain OSError carrying `code` – how some libraries raise, unmapped to a subclass."""
+    err = OSError("raised bare")
+    err.errno = code
+    return err
+
+
+for label, err, landed in (
+        ("a timeout", socket.timeout("timed out"), True),
+        ("an SSL connection cut short", ssl.SSLEOFError(8, "EOF in violation of protocol"), True),
+        ("a reset connection", ConnectionResetError(), True),
+        ("a broken pipe", BrokenPipeError(), True),
+        ("a bare OSError carrying ECONNRESET", bare(gauth.errno.ECONNRESET), True),
+        ("a refused connection", ConnectionRefusedError(), False),
+        ("a bare OSError carrying ECONNREFUSED", bare(gauth.errno.ECONNREFUSED), False),
+        ("a race no address won", gauth.Unreachable(gauth.errno.EHOSTUNREACH, "no route"), False),
+        ("a host that did not resolve", gauth.Unresolvable(socket.EAI_NONAME, "no name"), False),
+        ("an error that is no network's", ValueError("unrelated"), False)):
+    check(f"after {label}, a write {'may' if landed else 'cannot'} have landed",
+          gauth.may_have_landed(err) == landed)
+
+
+class Answers:
+    """An http object answering from a script – a status to return or an error to raise."""
+
+    def __init__(self, *script):
+        self.script, self.sent = list(script), []
+
+    def request(self, uri, method="GET", body=None, headers=None, **kw):
+        self.sent.append(method)
+        step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(step, Exception):
+            raise step
+        return httplib2.Response({"status": step}), b"{}"
+
+
+def sent(method, *script):
+    """Execute one request through RetryingRequest: (sends, outcome)."""
+    http = Answers(*script)
+    request = gauth.RetryingRequest(http, lambda resp, content: content, "https://x.test/v1/y",
+                                    method=method, body=None if method == "GET" else "{}")
+    request._sleep = lambda seconds: None
+    try:
+        request.execute(num_retries=3)
+        return len(http.sent), "ok"
+    except Exception as err:
+        return len(http.sent), err
+
+
+count, err = sent("POST", socket.timeout("timed out"))
+check("a POST whose answer times out is sent once and ends saying it may have landed",
+      count == 1 and isinstance(err, gauth.ToolError) and "may have landed" in str(err)
+      and "not sent again" in str(err), f"{count}x {err}")
+count, err = sent("POST", ConnectionResetError())
+check("so is a POST whose connection drops after it went out",
+      count == 1 and isinstance(err, gauth.ToolError), f"{count}x {err}")
+for method in ("PUT", "GET"):
+    count, err = sent(method, socket.timeout("timed out"))
+    check(f"a {method} – safe to repeat – is still resent after a timeout",
+          count == 4 and isinstance(err, socket.timeout), f"{count}x {err!r}")
+count, err = sent("POST", ConnectionRefusedError())
+check("a POST whose connection was refused, so never sent, is still retried",
+      count == 4 and isinstance(err, ConnectionRefusedError), f"{count}x {err!r}")
+count, outcome = sent("POST", 503, 200)
+check("a POST answered with a 503 – an answer, not a silence – is still retried",
+      (count, outcome) == (2, "ok"), f"{count}x {outcome}")
+
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

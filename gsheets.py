@@ -288,12 +288,14 @@ Three writes that fail without looking like failures:
     window: one `batchUpdate` carrying 1543 requests is a single write. A rate
     estimated from request counts is wrong by orders of magnitude.
 
-A 429 or a transient 5xx needs no retry code of your own: every call here asks
-the client library to back off and retry. Only `gsheets.api()` callers have to
-request it themselves, with execute(num_retries=3) – its default is no retry,
-which is how a one-off 503 becomes a write that simply did not happen.
-GAPI_RETRIES sets the number of attempts (default 3, 0 disables, capped at
-10). The backoff is random and doubles each time, so 3 costs at most ~14s.
+A 429 or a transient 5xx needs no retry code of your own: every call here,
+`gsheets.api()`'s included, asks the client library to back off and retry.
+A write that went out and then timed out or lost its connection is the one
+exception: it may have landed, so it is not sent again – an append would add
+its rows twice, a delete-rows remove the next rows – and the command says so
+instead. GAPI_RETRIES sets the number of attempts (default 3, 0 disables,
+capped at 10). The backoff is random and doubles each time, so 3 costs at
+most ~14s.
 A 429 that names a PER-MINUTE quota is a different failure and gets a different
 answer: fixed, announced pauses that outlast the sliding 60-second window
 (GAPI_QUOTA_WAIT, default "20,40"; 0 turns the waiting off). No jittered

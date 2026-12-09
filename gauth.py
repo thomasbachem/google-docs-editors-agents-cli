@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -333,13 +334,16 @@ class RetryingRequest(HttpRequest):
     passing 429. A per-minute quota needs a wait that outlasts the window, so
     that one is fixed, announced and skipped entirely when the caller turns it
     off. Each pass through the quota loop is counted; the library's own retries
-    happen inside one of them and are not – see Calls.
+    happen inside one of them and are not – see Calls. A POST goes out through
+    SendOnce, so one that may already have landed is never sent again.
     """
 
     def execute(self, http=None, num_retries=None):
         tries = RETRIES if num_retries is None else num_retries
         body = getattr(self, "body", None)
         size = len(body.encode("utf-8") if isinstance(body, str) else body) if body else 0
+        if str(getattr(self, "method", "GET")).upper() == "POST":
+            http = SendOnce(http or self.http)
         for wait in QUOTA_WAITS + (None,):
             calls.record(*call_kind(getattr(self, "uri", ""),
                                     getattr(self, "method", "GET")), size=size)
@@ -352,6 +356,56 @@ class RetryingRequest(HttpRequest):
                 print(f"{quota_limit_name(err)} reached – waiting {wait}s, then retrying",
                       file=sys.stderr)
                 time.sleep(wait)
+
+
+# The errnos the client library resends after, besides the exception types below. Its list
+# also holds `ECONNREFUSED`, left out here: a refused connection proves nothing went out.
+RESENT_ERRNOS = {errno.ETIMEDOUT, errno.EPIPE, errno.ECONNABORTED, errno.ECONNRESET}
+
+
+def may_have_landed(err):
+    """Whether a failure the client library would resend after can follow a sent request.
+
+    The library resends on a timeout, an SSL error, a ConnectionError and those
+    errnos alike. A refused connection, a host that did not resolve and a race
+    no address won all fail before anything is sent, so they are not counted.
+    """
+    if isinstance(err, (ConnectionRefusedError, Unreachable, Unresolvable)):
+        return False
+    if isinstance(err, (socket.timeout, TimeoutError, ssl.SSLError, ConnectionError)):
+        return True
+    return isinstance(err, OSError) and err.errno in RESENT_ERRNOS
+
+
+class SendOnce:
+    """An http object under which a POST that may have landed is not sent again.
+
+    A POST changes something each time it arrives – rows appended, rows deleted
+    by position, a comment posted – and a timeout or a dropped connection after
+    it went out leaves open whether it did. The client library resends anyway:
+    measured against a local server answering after the timeout, the same POST
+    arrived 4 times under the default 3 retries. Raised as a ToolError instead,
+    which the library's retry loop does not catch, the POST arrives once and the
+    caller hears that it may have landed. Every other failure passes through as it
+    was, so a 5xx or 429 – an answer, not a silence – is still retried.
+    """
+
+    def __init__(self, http):
+        self.http = http
+
+    def request(self, uri, method="GET", *args, **kwargs):
+        try:
+            return self.http.request(uri, method, *args, **kwargs)
+        except Exception as err:
+            if method != "POST" or not may_have_landed(err):
+                raise
+            raise ToolError(
+                f"the write went out, but no answer came back ({type(err).__name__}), so it may "
+                f"have landed. It is not sent again, since a second send would apply it twice – "
+                f"read what it changes before running it again.") from err
+
+    def __getattr__(self, name):
+        return getattr(self.http, name)
 
 
 # An IPv6 route that swallows packets instead of refusing them – a mobile

@@ -715,6 +715,17 @@ So these retries are for a transient 429 or 5xx, and no setting also makes them 
 sliding 60-second window. The jitter is there to spread contending clients apart, and a limit of
 60 calls per minute per *user* has no contention to spread: it is a clock, not a crowd.
 
+The client library also resends after a timeout, an SSL error or a dropped connection – whatever
+the request does. For a write that is a second write: against a local server that read each
+request and answered after the client's timeout, one POST arrived 4 times under the default 3
+retries (measured 2026-12-09). Every batchUpdate, append, create and comment is a POST, and a
+repeated `deleteDimension` removes the rows that moved up into place. So a POST that may have gone
+out – a timeout, an SSL error or a dropped connection, but not a refused connection or a name that
+did not resolve – is not resent: the command ends saying the write may have landed. A 5xx or 429
+is an answer, not a silence, and is still retried, as is every GET and PUT (`update` is a PUT).
+Requests that time out are no rarer for being writes: each attempt waits 60 seconds for an answer,
+so a large batch Google takes longer over times out too.
+
 `GAPI_QUOTA_WAIT` is the second policy, for that clock. A 429 whose body names a per-minute
 quota is sat out with **fixed** pauses that sum past the window – default `20,40`, so two waits
 rather than the seven retries it would otherwise take. Each one is announced on stderr, because a
