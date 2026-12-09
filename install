@@ -215,6 +215,9 @@ MD=$MD_DIR/CLAUDE.md
 MARK="google-docs-editors-agents-cli"
 
 md_present() { [ -f "$MD" ] && grep -q "$MARK:begin" "$MD"; }
+# Whether the file speaks of these commands at all, in our section or in its own words. The flag
+# stands down on either, so the hint below offers it only where it would write.
+md_mentions() { [ -f "$MD" ] && grep -q 'gsheets\|gdocs' "$MD"; }
 
 if [ "$CLAUDE_MD" = yes ]; then
     echo
@@ -248,11 +251,11 @@ if [ "$CLAUDE_MD" = yes ]; then
         } >> "$MD"
         echo "added the section to $MD"
     fi
-elif [ -d "$MD_DIR" ] && { ! md_present || [ ! -f "$SKILL_ZIP" ]; }; then
+elif [ -d "$MD_DIR" ] && { ! md_mentions || [ ! -f "$SKILL_ZIP" ]; }; then
     # Only where there is a Claude home to speak of – without one this would be
     # advice about files the user does not have.
     echo
-    if ! md_present; then
+    if ! md_mentions; then
         echo "NOTE: Sessions in other projects have no reason to know these exist."
         echo "      ./install --claude-md adds a short section to $MD saying to"
         echo "      prefer them over a browser or connector."

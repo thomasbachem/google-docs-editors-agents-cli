@@ -242,6 +242,9 @@ try:
     check("named by the line, so there is something to act on", "line 2 reads" in out,
           next((l.strip() for l in out.splitlines() if "line 2" in l), ""))
     check("and the file is byte-identical", open(md).read() == before)
+    code, out = run(target, claude_home=md_home)
+    check("so a plain run no longer offers a flag that would stand down",
+          code == 0 and "--claude-md" not in out, f"exit {code}")
 
     # A last line with no newline would otherwise swallow our opening marker.
     os.remove(md)
