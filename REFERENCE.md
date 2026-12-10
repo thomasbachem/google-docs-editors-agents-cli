@@ -639,6 +639,8 @@ sheet.clear("Tab!A1:Z100", "Andere!A1:D9") # values only, one call for both
 sheet.cells("Tab!A1:C9", fields="sheets.data.rowData.values(effectiveValue)")
 sheet.cells("Tab!A1:C9", fields="note", a1=True)   # {"Tab!B7": {"note": …}}, empty cells left out
 sheet.rows("Tab!A1:C9", render="FORMULA")  # formulas as typed – "UNFORMATTED_VALUE" for raw numbers
+with sheet.what_if({"Tab!D75": 0}):        # a trial input, put back exactly afterwards
+    sheet.rows("Tab!D121:D123")            # reads the sheet recalculated, no pause needed
 sheet.notes({"Tab!B7": "Prüfen", "Tab!C9": ""})  # several notes in one call, "" clears
 sheet.comments()                           # every thread, with its tab and cell
 sheet.comment("Tab!B7", "Bitte prüfen")    # a thread of its own on one cell
@@ -667,6 +669,21 @@ equally: the locale check, the retries, the merge and grid-limit behaviour, the
 index arithmetic. Methods return data and raise `gauth.ToolError` on a refusal
 rather than exiting – a library that calls `sys.exit()` takes its caller's run
 down with it.
+
+`what_if` has no command, since a trial is a loop around a read – try 37.5 %,
+38 %, 38.5 % and stop where a result turns. It restores each
+cell's `userEnteredValue` through one `updateCells`, never through `values`: on a
+de_DE sheet a text cell reading "1.5", written back as a value, becomes 1 May. Measured
+on 2026-12-10 against the scratch sheet: inside the block, a formula over the
+trial cell read its new result straight after the write, with no pause; afterwards
+the number, the formula, the text "1.5" and the empty cell all read back as before,
+and an exception raised inside the block passed through once they had. The restore
+is resent until it lands – a second copy changes nothing – and a range still off
+afterwards is a `ToolError` naming it. Two trials on the same cells can overlap, from
+two sessions say: the second takes the first's trial values for what was there, and
+would put them back for good. So each trial reads its cells right after writing them,
+and on the way out puts back only ranges still holding that – one changed since is
+left as it is and named, with what it held before.
 
 Each `Client` and `Document` builds its own service, costing a `build()` call
 and a token read apiece. Driving several sheets or documents at once, hand them

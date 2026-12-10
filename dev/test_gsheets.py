@@ -1538,6 +1538,186 @@ check("a Quick Look that hangs ends in one line pointing to a PDF, and leaves no
 check("pdf_pages counts page objects, not the page tree",
       gsheets.pdf_pages(PDF) == 2 and gsheets.pdf_pages(b"<html>") == 0)
 
+print("\n=== what_if (fake API) ===")
+
+
+class Live(Sheets):
+    """A one-tab sheet that keeps each cell's userEnteredValue across calls."""
+
+    def __init__(self, cells):
+        super().__init__()
+        self.grid, self.lose, self.broken = dict(cells), 0, 0
+
+    def get(self, **kw):
+        calls.append(("get", kw))
+        if kw.get("includeGridData") and self.broken:
+            self.broken -= 1
+            raise ConnectionResetError("connection reset")
+        if not kw.get("includeGridData"):
+            return Exec({"properties": {"locale": "de_DE"},
+                         "sheets": [{"properties": {"sheetId": 7, "title": "Tab1"}}]})
+        rows = [{"values": [{"userEnteredValue": self.grid[(r, c)]} if (r, c) in self.grid
+                            else {} for c in range(4)]} for r in range(3)]
+        return Exec({"sheets": [{"properties": {"sheetId": 7, "title": "Tab1"},
+                                 "data": [{"startRow": 0, "startColumn": 0, "rowData": rows}]}]})
+
+    def values(self):
+        live = self
+
+        class V(Values):
+            def batchUpdate(self, **kw):
+                calls.append(("values.batchUpdate", kw))
+
+                class Write(Exec):
+                    """Lands only once sent – a dry run never is."""
+
+                    def execute(self, **k):
+                        for d in kw["body"]["data"]:
+                            _, (r0, c0, _, _) = gsheets.a1_cells(d["range"])
+                            for i, row in enumerate(d["values"]):
+                                for j, v in enumerate(row):
+                                    live.grid[(r0 + i, c0 + j)] = (
+                                        {"formulaValue": v} if str(v).startswith("=") else
+                                        {"numberValue": v} if isinstance(v, (int, float))
+                                        else {"stringValue": v})
+                        return super().execute(**k)
+                return Write({"totalUpdatedCells": 1}, body=kw["body"])
+        return V()
+
+    def batchUpdate(self, **kw):
+        calls.append(("batchUpdate", kw))
+        live = self
+
+        class Restore(Exec):
+            def execute(self, **k):
+                if live.lose:
+                    live.lose -= 1
+                    raise gauth.ToolError("the write went out, but no answer came back "
+                                          "(TimeoutError), so it may have landed.")
+                for req in kw["body"]["requests"]:
+                    u = req["updateCells"]
+                    g = u["range"]
+                    for i, row in enumerate(u["rows"]):
+                        for j, cell in enumerate(row["values"]):
+                            key = (g["startRowIndex"] + i, g["startColumnIndex"] + j)
+                            if "userEnteredValue" in cell:
+                                live.grid[key] = cell["userEnteredValue"]
+                            else:
+                                live.grid.pop(key, None)
+                return {"replies": []}
+        return Restore({}, body=kw["body"])
+
+
+real_sleep, gsheets.time.sleep = gsheets.time.sleep, lambda s: None
+start = {(0, 0): {"numberValue": 1}, (0, 1): {"formulaValue": "=A1*2"},
+         (0, 2): {"stringValue": "1.5"}}
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+with probe.what_if({"Tab1!A1": 5, "Tab1!C1:D1": [[7, "x"]]}):
+    inside = dict(sheet.grid)
+check("what_if writes the trial values for the block",
+      inside[(0, 0)] == {"numberValue": 5} and inside[(0, 3)] == {"stringValue": "x"},
+      str(inside))
+check("and puts back exactly what each cell held – a number, a formula, text that looks "
+      "like a number, an empty cell", sheet.grid == start, str(sheet.grid))
+check("through userEnteredValue, never through `values`, which would parse the text anew",
+      [c[0] for c in calls].count("values.batchUpdate") == 1
+      and calls[-2][0] == "batchUpdate", str([c[0] for c in calls]))
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+try:
+    with probe.what_if({"Tab1!A1": 9}):
+        raise RuntimeError("probe failed")
+    passed = False
+except RuntimeError:
+    passed = True
+check("an exception inside the block still restores, then passes through",
+      passed and sheet.grid == start, str(sheet.grid))
+
+sheet = Live(start)
+sheet.lose = 2
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+with probe.what_if({"Tab1!A1": 3}):
+    pass
+check("a restore whose answer was lost is sent again until it lands",
+      sheet.grid == start and [c[0] for c in calls].count("batchUpdate") == 3,
+      str([c[0] for c in calls]))
+
+sheet = Live(start)
+sheet.lose = 9
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+try:
+    with probe.what_if({"Tab1!A1": 3}):
+        pass
+    said = ""
+except gauth.ToolError as err:
+    said = str(err)
+check("a restore that never lands is said, naming the range still on trial",
+      "could not put back Tab1!A1" in said and "trial values" in said, said[:80])
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+try:
+    with probe.what_if({"Tab1!A1": 5, "Tab1!C1": 7}):
+        sheet.grid[(0, 0)] = {"numberValue": 42}     # another write lands during the trial
+    said = ""
+except gauth.ToolError as err:
+    said = str(err)
+check("a range another write changed during the trial is left as it is, the rest put back",
+      sheet.grid[(0, 0)] == {"numberValue": 42} and sheet.grid[(0, 2)] == {"stringValue": "1.5"},
+      str(sheet.grid))
+check("and named, with what it held before the trial", "Tab1!A1 changed during the trial" in said
+      and '"numberValue": 1' in said and "Tab1!C1" not in said.split("Before")[0], said[:120])
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+with probe.what_if({"Tab1!A1": 5}):
+    with probe.what_if({"Tab1!A1": 7}):
+        pass
+check("trials nested on one cell each put back what they found", sheet.grid == start,
+      str(sheet.grid))
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+with probe.what_if({"Tab1!A1": 5}):
+    sheet.broken = 1                                  # the read just before the restore fails
+check("a read failing before the restore does not stop it putting everything back",
+      sheet.grid == start, str(sheet.grid))
+names = [c[0] for c in calls]
+check("a trial reads once before its write – tabs and cells in one call, against a quota of calls",
+      names[:names.index("values.batchUpdate")] == ["get"], str(names))
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet)
+with probe.what_if({"Tab1!A1": 5}):
+    sheet.broken = 2                                  # and the check after the restore too
+check("a check that cannot read after an acknowledged restore raises nothing",
+      sheet.grid == start, str(sheet.grid))
+
+sheet = Live(start)
+calls.clear()
+probe = gsheets.Client("ID", service=sheet, dry=True)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    try:
+        with probe.what_if({"Tab1!A1": 3}):
+            pass
+    except gsheets.DryRun:
+        pass
+check("a dry run previews the trial write and restores nothing it never wrote",
+      sheet.grid == start and not any(c[0] == "batchUpdate" for c in calls)
+      and '"dry-run": true' in out.getvalue(), str([c[0] for c in calls]))
+gsheets.time.sleep = real_sleep
+
 print("\n=== Apps Script (fake API) ===")
 import gscripts  # noqa: E402
 

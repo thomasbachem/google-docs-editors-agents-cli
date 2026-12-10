@@ -78,6 +78,15 @@ caller down. `create()` is a module function, since it has no sheet yet.
 `api()` hands out the API's `spreadsheets()` collection, already retrying – so
 `api().get(spreadsheetId=…)` and `api().values()`, never `api().spreadsheets()`.
 
+Trying an input and reading what it changes – a what-if on a model – is a `with`
+block, which puts back EXACTLY what each cell held on the way out, an exception
+included, and checks that it did:
+
+    with sheet.what_if({"Eckdaten!D75": 0}):
+        print(sheet.rows("Eckdaten!D121:D123"))
+
+A read inside it already sees the sheet recalculated – measured, with no pause.
+
 Values are written with USER_ENTERED semantics, i.e. parsed the way typed input
 would be IN THE SHEET'S OWN LOCALE. On a de_DE sheet that means:
   • Pass decimals as JSON numbers (0.125), not strings. A dotted string lands
@@ -370,6 +379,7 @@ counting the run before. In-process the same numbers are on `gauth.calls`
 (`counts()`, `peak()`, `records()`) without the env var.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -590,6 +600,12 @@ def a1_cells(a1_range, shown=None):
     c0, r0 = column(found.group(1)), int(found.group(2)) - 1
     c1, r1 = ((column(found.group(3)), int(found.group(4)) - 1) if found.group(3) else (c0, r0))
     return (tab if sep else None), (min(r0, r1), min(c0, c1), max(r0, r1) + 1, max(c0, c1) + 1)
+
+
+def cells(g):
+    """Every cell of a GridRange as (sheetId, row, column) – the keys what_if reads into."""
+    return [(g["sheetId"], r, c) for r in range(g["startRowIndex"], g["endRowIndex"])
+            for c in range(g["startColumnIndex"], g["endColumnIndex"])]
 
 
 def grid_range(tabs, a1_range):
@@ -1292,6 +1308,114 @@ class Client(gcomments.Threads):
         result = send(call(spreadsheetId=self.id, range=rng,
                            valueInputOption="USER_ENTERED", body={"values": values}), self.dry)
         return result.get("updatedCells") or result.get("updates", {}).get("updatedCells", 0)
+
+    @contextlib.contextmanager
+    def what_if(self, changes):
+        """Set cells for the length of a `with` block, then put back exactly what they held.
+
+        `changes` maps cells to new values – {"Eckdaten!D75": 0, "Tab!B2:C2": [[1, 2]]}, a
+        lone value standing for one cell – written as update_many() writes them, locale check
+        included. Read the results inside the block – a read right after the write already
+        sees the sheet recalculated, measured with no pause. On the way out, an exception included,
+        each cell gets back its userEnteredValue as it was – formula, number, text or nothing –
+        in one updateCells request: a restore through `values` would parse a text cell that
+        looks like a number all over again, and one typed from memory may be stale. The
+        restore is resent until it lands, since a second copy does no harm, then read back; a
+        cell still off is a ToolError naming it. So is a range another write changed during
+        the trial, which is left as that write left it rather than put back over it.
+        """
+        data = {rng: (v if isinstance(v, list) else [[v]]) for rng, v in changes.items()}
+        tabs, before = self._snapshot(list(data))
+        spans = {rng: grid_range(tabs, rng) for rng in data}
+        try:
+            self.update_many(data)
+        except DryRun:
+            raise
+        except BaseException:
+            self._restore(tabs, spans, before)      # the write may have landed all the same
+            raise
+        trial = self._read_or_none(tabs, spans)
+        try:
+            yield self
+        finally:
+            self._restore(tabs, spans, before, trial)
+
+    def _read_or_none(self, tabs, spans):
+        """_snapshot()'s cells, or None where the read fails – a restore must not hang on it."""
+        try:
+            return self._snapshot(list(spans), tabs)[1]
+        except Exception:
+            return None
+
+    def _snapshot(self, ranges, tabs=None):
+        """(tabs, every cell of `ranges` as {(sheetId, row, col): userEnteredValue or None}).
+
+        One read. The tabs come with it where none are given – those the ranges are on,
+        in the spreadsheet's order, so a range naming no tab still finds the first.
+        """
+        meta = self.service.get(spreadsheetId=self.id, ranges=ranges, includeGridData=True,
+                                fields="sheets(properties(sheetId,title),data(startRow,"
+                                       "startColumn,rowData.values.userEnteredValue))").execute()
+        tabs = tabs or [sheet["properties"] for sheet in meta.get("sheets", [])]
+        ids = {t["title"]: t["sheetId"] for t in tabs}
+        got = {}
+        for sheet in meta.get("sheets", []):
+            sid = ids.get(sheet.get("properties", {}).get("title"))
+            for block in sheet.get("data", []):
+                r0, c0 = block.get("startRow", 0), block.get("startColumn", 0)
+                for i, row in enumerate(block.get("rowData", [])):
+                    for j, cell in enumerate(row.get("values", [])):
+                        got[(sid, r0 + i, c0 + j)] = cell.get("userEnteredValue")
+        return tabs, {key: got.get(key) for rng in ranges
+                      for key in cells(grid_range(tabs, rng))}
+
+    def _restore(self, tabs, spans, before, trial=None):
+        """Put `before` back over `spans`, resending until it lands, then check it did.
+
+        Given `trial`, what the cells held right after the trial write, a range holding
+        anything else by now is left as it is: another write landed there during the
+        trial – a second trial on the same cells, say – and putting `before` back over
+        it would undo that write, or leave a trial value standing for good once the
+        other trial restores what it saw.
+        """
+        now = self._read_or_none(tabs, spans) if trial is not None else None
+        moved = ([rng for rng, g in spans.items() if any(now[k] != trial[k] for k in cells(g))]
+                 if now is not None else [])
+        given, spans = spans, {rng: g for rng, g in spans.items() if rng not in moved}
+        requests = [{"updateCells": {
+            "range": g,
+            "rows": [{"values": [
+                {"userEnteredValue": before[(g["sheetId"], r, c)]}
+                if before[(g["sheetId"], r, c)] is not None else {}
+                for c in range(g["startColumnIndex"], g["endColumnIndex"])]}
+                for r in range(g["startRowIndex"], g["endRowIndex"])],
+            "fields": "userEnteredValue"}} for g in spans.values()]
+        failure = None
+        for wait in ((0, 5, 15, 30) if requests else ()):
+            time.sleep(wait)
+            try:
+                self.service.batchUpdate(spreadsheetId=self.id,
+                                         body={"requests": requests}).execute()
+                break
+            except Exception as err:     # resent on purpose, a lost answer included
+                failure = err
+        else:
+            if requests:
+                raise ToolError(f"what_if: could not put back {', '.join(spans)} ({failure}) "
+                                f"– they still hold the trial values")
+        # A check that cannot read leaves the restore as sent – it was acknowledged.
+        after = self._read_or_none(tabs, spans) if spans else None
+        off = [rng for rng, g in spans.items()
+               if after is not None and any(after[k] != before[k] for k in cells(g))]
+        if off:
+            raise ToolError(f"what_if: {', '.join(off)} read back otherwise than before the "
+                            f"trial – check them by hand")
+        if moved:
+            held = {rng: [before[k] for k in cells(given[rng])] for rng in moved}
+            raise ToolError(f"what_if: {', '.join(moved)} changed during the trial – another "
+                            f"write landed there – so {'it was' if len(moved) == 1 else 'they were'} "
+                            f"left as found, not put back. Before the trial: "
+                            f"{json.dumps(held, ensure_ascii=False)}")
 
     def update_many(self, data):
         """Write several ranges in ONE request.

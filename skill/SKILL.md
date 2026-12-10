@@ -153,4 +153,5 @@ environment variables.
 Both are also Python modules, which beats paying a process start each time for a script
 making dozens of calls. `sheet.api()` and `doc.api()` hand back the API's `spreadsheets()`
 and `documents()` collections, already retrying, for anything the methods do not cover;
-`REFERENCE.md` has that API.
+`REFERENCE.md` has that API. To try an input on a model and read what it changes, `with
+sheet.what_if({"Tab!D7": 0}):` puts every cell back exactly afterwards, an error included.
