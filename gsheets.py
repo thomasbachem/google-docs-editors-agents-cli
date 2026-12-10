@@ -16,7 +16,9 @@ Usage:
   gsheets cells  <sheet> <A1range ...>        # read ANY CellData as JSON: links,
                                               #   formats, notes, errors, rich text;
                                               #   --fields=<mask> picks the fields,
-                                              #   e.g. --fields=hyperlink
+                                              #   e.g. --fields=hyperlink; --a1 keys
+                                              #   each cell by its address, empty
+                                              #   ones left out
   gsheets objects <sheet> [tab ...]           # sheet-level state: merges, protected
                                               #   and banded ranges, conditional
                                               #   formats, charts, filters, groups,
@@ -407,10 +409,11 @@ CELL_FIELDS = (
     "horizontalAlignment,backgroundColorStyle))"
 )
 
-# With several ranges each block must carry its own identity, or two blocks on
-# one tab are indistinguishable once flattened into rows.
-MULTI_CELL_FIELDS = (CELL_FIELDS.rstrip() +
-                     ",sheets.properties.title,sheets.data(startRow,startColumn)")
+# Where a block of cells sits, which turns a cell's place in the reply into its
+# address. With several ranges each block must carry it, or two blocks on one tab
+# are indistinguishable once flattened into rows.
+ADDRESS_FIELDS = "sheets.properties.title,sheets.data(startRow,startColumn)"
+MULTI_CELL_FIELDS = f"{CELL_FIELDS.rstrip()},{ADDRESS_FIELDS}"
 
 # A --fields mask reaches spreadsheets.get, which is rooted at the Spreadsheet,
 # while the command is called `cells` – so `--fields=hyperlink` is the obvious
@@ -426,8 +429,7 @@ def root_cell_mask(fields):
     mask = fields.strip()
     if mask.startswith(SPREADSHEET_FIELDS):
         return mask
-    return (f"sheets.data.rowData.values({mask}),"
-            "sheets.properties.title,sheets.data(startRow,startColumn)")
+    return f"sheets.data.rowData.values({mask}),{ADDRESS_FIELDS}"
 
 # Everything that is not a cell. rowMetadata/columnMetadata live inside GridData,
 # so this needs includeGridData – the mask is what keeps rowData out of it.
@@ -1128,31 +1130,39 @@ class Client(gcomments.Threads):
         """The value grid of one range – the common read."""
         return self.read(*([rng] if rng else []), render=render)[0].get("values", [])
 
-    def cells(self, *ranges, fields=None):
+    def cells(self, *ranges, fields=None, a1=False):
         """CellData for any number of ranges – links, formats, notes, errors.
 
         One range gives the rows flat; several give a block per range, tagged
         with its tab and start, since two blocks on one tab are otherwise
-        indistinguishable.
+        indistinguishable. `a1` gives instead one entry per cell holding any of
+        the fields asked for, keyed by its address – "Tab!B7" – empty ones left out.
         """
         if not ranges:
             raise ToolError("cells: needs at least one range – without one the whole "
                             "grid comes back")
         mask = (root_cell_mask(fields) if fields else
-                (CELL_FIELDS if len(ranges) == 1 else MULTI_CELL_FIELDS))
+                (CELL_FIELDS if len(ranges) == 1 and not a1 else MULTI_CELL_FIELDS))
+        if a1 and fields and mask == fields.strip():
+            mask += f",{ADDRESS_FIELDS}"     # a mask of the caller's own, rooted already
         meta = self.service.get(spreadsheetId=self.id, ranges=list(ranges),
                                 includeGridData=True, fields=mask).execute()
-        out = []
+        out, addressed = [], {}
         for sheet in meta.get("sheets", []):
             title = sheet.get("properties", {}).get("title", "")
             for block in sheet.get("data", []):
                 grid = [row.get("values", []) for row in block.get("rowData", [])]
-                if len(ranges) == 1:
+                if a1:
+                    r0, c0 = block.get("startRow", 0), block.get("startColumn", 0)
+                    addressed.update(
+                        (f"{quoted_tab(title)}!{col_name(c0 + j)}{r0 + i + 1}", cell)
+                        for i, row in enumerate(grid) for j, cell in enumerate(row) if cell)
+                elif len(ranges) == 1:
                     out.extend(grid)
                 else:
                     out.append({"tab": title, "startRow": block.get("startRow", 0),
                                 "startColumn": block.get("startColumn", 0), "rows": grid})
-        return out
+        return addressed if a1 else out
 
     def objects(self, *tabs, whole=False):
         """What lives beside the cells, per tab.
@@ -1531,7 +1541,7 @@ def create(title, service=None, dry=False):
 def dispatch():
     values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev"),
                                       ("--dry-run", "--json", "--duplicates", "--sizes",
-                                       "--row-numbers", "--all", "--force",
+                                       "--row-numbers", "--all", "--force", "--a1",
                                        *RENDER_FLAGS))
     if values["fields"] == "":
         raise ToolError("--fields= is empty – drop the option to use the default mask")
@@ -1561,6 +1571,8 @@ def dispatch():
         raise ToolError("--formulas and --unformatted are two renderings – pick one")
     if values["count"] is not None and cmd != "insert-rows":
         raise ToolError("--count= applies to `insert-rows`")
+    if "--a1" in flags and cmd != "cells":
+        raise ToolError("--a1 applies to `cells`")
     if values["fields"] is not None and cmd != "cells":
         raise ToolError("--fields= applies to `cells`")
     if values["rev"] is not None and cmd != "name-version":
@@ -1652,7 +1664,8 @@ def dispatch():
         print(f"{cmd}: {cells} cells")
 
     elif cmd == "cells":
-        print(json.dumps(sheet.cells(*args, fields=fields or None), ensure_ascii=False))
+        print(json.dumps(sheet.cells(*args, fields=fields or None, a1="--a1" in flags),
+                         ensure_ascii=False))
 
     elif cmd == "objects":
         found = sheet.objects(*args, whole="--duplicates" in flags)

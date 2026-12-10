@@ -485,6 +485,31 @@ check("cells tags each block with tab and start",
 check("cells asks for identifying fields when multi-range",
       "sheets.properties.title" in calls[-1][1]["fields"])
 
+
+class Grid(Sheets):
+    """One block on a tab whose name needs quoting, with empty cells among the rest."""
+
+    def get(self, **kw):
+        calls.append(("get", kw))
+        return Exec({"sheets": [{"properties": {"title": "Kai's Plan"}, "data": [{
+            "startRow": 4, "startColumn": 1,
+            "rowData": [{"values": [{"note": "n"}, {}]}, {}, {"values": [{}, {"note": "m"}]}]}]}]})
+
+
+out, _ = run(["gsheets", "cells", "--a1", "--fields=note", "ID", "'Kai''s Plan'!B5:C7"],
+             sheets=Grid())
+check("--a1 keys each cell holding something by its address, empty ones and rows left out",
+      json.loads(out) == {"'Kai''s Plan'!B5": {"note": "n"}, "'Kai''s Plan'!C7": {"note": "m"}},
+      out.strip())
+check("and asks where the block sits, even for one range",
+      gsheets.ADDRESS_FIELDS in calls[-1][1]["fields"], calls[-1][1]["fields"])
+run(["gsheets", "cells", "--a1", "--fields=sheets.data.rowData.values(note)", "ID", "A1"],
+    sheets=Grid())
+check("a mask rooted by the caller gets the address fields added, not dropped",
+      calls[-1][1]["fields"].endswith(gsheets.ADDRESS_FIELDS), calls[-1][1]["fields"])
+run(["gsheets", "get", "--a1", "ID", "A1"])
+check("--a1 is refused off `cells`", "applies to `cells`" in str(LAST_EXIT), str(LAST_EXIT)[:50])
+
 out, _ = run(["gsheets", "cells", "--fields=sheets.data.rowData.values(note)", "ID", "A!A1"])
 check("--fields overrides the mask",
       calls[-1][1]["fields"] == "sheets.data.rowData.values(note)", calls[-1][1]["fields"])

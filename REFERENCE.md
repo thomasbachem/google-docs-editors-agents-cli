@@ -637,6 +637,7 @@ sheet.duplicates()                         # the deletes that would unstack them
 sheet.reset("Tab", "Andere")               # formatting a value overwrite leaves behind
 sheet.clear("Tab!A1:Z100", "Andere!A1:D9") # values only, one call for both
 sheet.cells("Tab!A1:C9", fields="sheets.data.rowData.values(effectiveValue)")
+sheet.cells("Tab!A1:C9", fields="note", a1=True)   # {"Tab!B7": {"note": …}}, empty cells left out
 sheet.rows("Tab!A1:C9", render="FORMULA")  # formulas as typed – "UNFORMATTED_VALUE" for raw numbers
 sheet.notes({"Tab!B7": "Prüfen", "Tab!C9": ""})  # several notes in one call, "" clears
 sheet.comments()                           # every thread, with its tab and cell
