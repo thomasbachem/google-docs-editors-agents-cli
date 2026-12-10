@@ -38,8 +38,9 @@ Without a subprocess – every command is a `Document` method:
 
 `Document` returns data rather than printing and raises ToolError instead of
 exiting, so a guard cannot take its caller down. `create()` is a module
-function, since it has no document yet. `api()` hands out the raw service,
-already retrying.
+function, since it has no document yet. `api()` hands out the API's
+`documents()` collection, already retrying – so `api().get(documentId=…)`,
+never `api().documents()`.
 
 <doc> may be a full docs.google.com URL or a bare document id. Pass --tab=<id>
 (ids come from `info`) to work on a tab other than the first – without it every

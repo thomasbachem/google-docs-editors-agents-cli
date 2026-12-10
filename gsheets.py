@@ -72,7 +72,8 @@ costs ~0.3s, which dominates once a script makes dozens of calls:
 write behaviour described further down – and returns data rather than printing.
 It raises ToolError on a refusal instead of exiting, so a guard cannot take its
 caller down. `create()` is a module function, since it has no sheet yet.
-`api()` still hands out the raw service, now already retrying.
+`api()` hands out the API's `spreadsheets()` collection, already retrying – so
+`api().get(spreadsheetId=…)` and `api().values()`, never `api().spreadsheets()`.
 
 Values are written with USER_ENTERED semantics, i.e. parsed the way typed input
 would be IN THE SHEET'S OWN LOCALE. On a de_DE sheet that means:
@@ -494,6 +495,9 @@ DELETE_REQUEST = {
                           lambda v: {"deleteDeveloperMetadata": {
                               "dataFilter": {"developerMetadataLookup": {"metadataId": v}}}}),
 }
+
+# What `update` and `append` take, said wherever they are given something else.
+VALUES_SHAPE = """values are a JSON 2-D array, one list per row – '[["a", "b"], ["c", "d"]]'"""
 
 # What `export` downloads: the PDF link Drive's API itself hands out in a file's exportLinks,
 # with the print dialog's options added. Those options are undocumented, so each was measured:
@@ -1246,6 +1250,8 @@ class Client(gcomments.Threads):
         return self._write_values("append", rng, values)
 
     def _write_values(self, kind, rng, values):
+        if not (isinstance(values, list) and all(isinstance(row, list) for row in values)):
+            raise ToolError(f"{kind}: {VALUES_SHAPE}, got {json.dumps(values)[:40]}")
         warn_locale(self.service, self.id, values)
         call = self.service.values().update if kind == "update" else self.service.values().append
         result = send(call(spreadsheetId=self.id, range=rng,
@@ -1310,6 +1316,10 @@ class Client(gcomments.Threads):
     def note(self, rng, text):
         """A note on every cell of an A1 range, or "" to clear them – one call."""
         return self.notes({rng: text})
+
+    def note_many(self, mapping):
+        """notes() under the command's name – `note-many` – the one a caller guesses."""
+        return self.notes(mapping)
 
     def notes(self, mapping):
         """Several notes in ONE call: {"Tab!B7": "text", "Tab!C9:D10": ""}.
@@ -1599,7 +1609,11 @@ def dispatch():
         print(f"update-many: {cells} cells across {count} range(s), in 1 request")
 
     elif cmd in ("update", "append"):
-        cells = getattr(sheet, cmd)(args[0], load_json(args[1], cmd))
+        try:
+            values = load_json(args[1], cmd)
+        except ToolError as err:
+            raise ToolError(f"{err} – {VALUES_SHAPE}") from None
+        cells = getattr(sheet, cmd)(args[0], values)
         print(f"{cmd}: {cells} cells")
 
     elif cmd == "cells":

@@ -150,5 +150,6 @@ counts calls, the three locale conventions, reading formatting, resetting a tab,
 environment variables.
 
 Both are also Python modules, which beats paying a process start each time for a script
-making dozens of calls. `sheet.api()` and `doc.api()` hand back the raw service, already
-retrying, for anything the methods do not cover; `REFERENCE.md` has that API.
+making dozens of calls. `sheet.api()` and `doc.api()` hand back the API's `spreadsheets()`
+and `documents()` collections, already retrying, for anything the methods do not cover;
+`REFERENCE.md` has that API.

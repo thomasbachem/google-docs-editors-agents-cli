@@ -217,6 +217,14 @@ check("create passes the title verbatim", calls[0][1] == {"properties": {"title"
 out, _ = run(["gsheets", "info", "ID"])
 check("info prints the locale", "locale=de_DE" in out)
 check("info prints tab and sheetId", "'Tab1'" in out and "sheetId=7" in out)
+run(["gsheets", "update", "ID", "B10", "Dani"])
+check("a bare word for update names the shape it wants, not just the JSON error",
+      "invalid JSON" in str(LAST_EXIT) and '[["a", "b"]' in str(LAST_EXIT), str(LAST_EXIT)[:90])
+run(["gsheets", "update", "ID", "B10", '"Dani"'])
+check("valid JSON of another shape is refused before any call, naming the shape",
+      "2-D array" in str(LAST_EXIT) and not calls, str(LAST_EXIT)[:90])
+check("Client.note_many is notes under the command's name",
+      callable(getattr(gsheets.Client, "note_many", None)))
 
 out, err = run(["gsheets", "update", "ID", "A1", '[["0.125"]]'])
 check("warns on a dotted decimal (de_DE)", "WARNING" in err and "0.125" in err)
