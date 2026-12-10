@@ -1471,5 +1471,321 @@ check("a Quick Look that hangs ends in one line pointing to a PDF, and leaves no
 check("pdf_pages counts page objects, not the page tree",
       gsheets.pdf_pages(PDF) == 2 and gsheets.pdf_pages(b"<html>") == 0)
 
+print("\n=== Apps Script (fake API) ===")
+import gscripts  # noqa: E402
+
+# What Google gives a new bound project, whatever zone its spreadsheet runs on – measured
+MANIFEST = {"name": "appsscript", "type": "JSON",
+            "source": '{"timeZone": "America/New_York", "runtimeVersion": "V8"}'}
+
+
+class Projects:
+    """The Apps Script API's `projects`, holding one project's files like the real one."""
+
+    def __init__(self, parent="ID"):
+        self.files, self.parent, self.made = [], parent, 0
+
+    def create(self, body=None):
+        calls.append(("script.create", body))
+        self.made += 1
+        self.files = [dict(MANIFEST)]
+        return Exec({"scriptId": "S1", "parentId": body["parentId"]}, body=body)
+
+    def get(self, scriptId=None):
+        calls.append(("script.get", scriptId))
+        return Exec({"scriptId": scriptId, "parentId": self.parent})
+
+    def getContent(self, scriptId=None):
+        calls.append(("script.getContent", scriptId))
+        # What the API adds beside the code, which must not count as an edit
+        return Exec({"scriptId": scriptId, "files": [
+            dict(f, functionSet={"values": []}, updateTime="2026-12-10T00:00:00Z")
+            for f in self.files]})
+
+    def updateContent(self, scriptId=None, body=None):
+        calls.append(("script.updateContent", body))
+        project = self
+
+        class Applied(Exec):
+            """Changes the project only once sent, as the API does – a dry run never is."""
+
+            def execute(self, **kw):
+                project.files = [dict(f) for f in body["files"]]
+                return super().execute(**kw)
+
+        return Applied({"scriptId": scriptId, "files": [dict(f) for f in body["files"]]},
+                       body=body)
+
+
+class Recorded(Sheets):
+    """A spreadsheet that keeps developer metadata across calls, as the real one does."""
+
+    def __init__(self):
+        super().__init__()
+        self.metadata = []
+
+    def get(self, **kw):
+        if "developerMetadata" in (kw.get("fields") or ""):
+            calls.append(("get", kw))
+            return Exec({"properties": {"title": "Model", "timeZone": "Arctic/Longyearbyen"},
+                         "developerMetadata": [dict(m) for m in self.metadata]})
+        return super().get(**kw)
+
+    def batchUpdate(self, **kw):
+        calls.append(("batchUpdate", kw))
+        replies = []
+        for r in kw["body"]["requests"]:
+            if "createDeveloperMetadata" in r:
+                m = dict(r["createDeveloperMetadata"]["developerMetadata"], metadataId=11)
+                self.metadata.append(m)
+                replies.append({"createDeveloperMetadata": {"developerMetadata": m}})
+            elif "updateDeveloperMetadata" in r:
+                u = r["updateDeveloperMetadata"]
+                wanted = u["dataFilters"][0]["developerMetadataLookup"]["metadataId"]
+                for m in self.metadata:
+                    if m["metadataId"] == wanted:
+                        m["metadataValue"] = u["developerMetadata"]["metadataValue"]
+                replies.append({})
+        return Exec({"replies": replies}, body=kw.get("body"))
+
+    def record(self):
+        return [json.loads(m["metadataValue"]) for m in self.metadata]
+
+
+def script_dir(**files):
+    d = tempfile.mkdtemp(dir=SCRATCH)
+    for name, text in files.items():
+        with open(os.path.join(d, name.replace("__", ".")), "w") as f:
+            f.write(text)
+    return d
+
+
+real_scripts_api = gscripts.api
+projects, book = Projects(), Recorded()
+gscripts.api = lambda: projects
+
+out, _ = run(["gsheets", "script", "ID"], sheets=book)
+check("`script` says when nothing is recorded, and how to get there",
+      "no Apps Script project is recorded" in out and "script-push" in out, out.strip()[:70])
+
+src = script_dir(Code__gs="function onEdit(e) {}\n")
+out, _ = run(["gsheets", "script-push", "ID", src], sheets=book)
+check("a first push creates the project bound to the spreadsheet, titled after it",
+      ("script.create", {"title": "Model", "parentId": "ID"}) in calls, str(calls[:3]))
+check("and records its id on the spreadsheet before pushing the code",
+      [c[0] for c in calls].index("batchUpdate")
+      < [c[0] for c in calls].index("script.updateContent"), str([c[0] for c in calls]))
+check("the record is document-level developer metadata, readable without the script scope",
+      book.metadata[0]["location"] == {"spreadsheet": True}
+      and book.metadata[0]["visibility"] == "DOCUMENT", str(book.metadata[0])[:90])
+pushed_manifest = json.loads(next(f["source"] for f in projects.files if f["type"] == "JSON"))
+check("a new project's manifest runs in its spreadsheet's time zone, not Google's default",
+      pushed_manifest == {"timeZone": "Arctic/Longyearbyen", "runtimeVersion": "V8"},
+      str(pushed_manifest))
+check("the push reports what it added and changed", "created Apps Script project S1" in out
+      and "added Code.gs; changed appsscript.json" in out, out.strip())
+check("one record, carrying the id and what was pushed",
+      len(book.metadata) == 1 and book.record()[0]["scriptId"] == "S1"
+      and book.record()[0]["digest"] == gscripts.digest(projects.files), str(book.record()))
+
+out, _ = run(["gsheets", "script-push", "ID", src], sheets=book)
+check("a second push of the same files sends nothing",
+      "nothing to push" in out and not any(sent), out.strip())
+check("and creates no second project", projects.made == 1, str(projects.made))
+
+out, _ = run(["gsheets", "script", "ID"], sheets=book)
+check("`script` lists the recorded project's files with the editor link",
+      "script S1" in out and "script.google.com/d/S1/edit" in out
+      and "Code.gs  SERVER_JS" in out and "appsscript.json  JSON" in out, out.strip())
+
+def edit_by_hand(source):
+    """What an edit in the script editor does to the project's Code file."""
+    projects.files = [dict(f, source=source) if f["name"] == "Code" else f
+                      for f in projects.files]
+
+
+edit_by_hand("function onEdit(e) { /* by hand */ }\n")
+run(["gsheets", "script-push", "ID", src], sheets=book)
+check("a push refuses once the project was edited in the editor since",
+      "changed since it was last pulled or pushed" in str(LAST_EXIT)
+      and not any(c[0] == "script.updateContent" for c in calls), str(LAST_EXIT)[:80])
+
+dst = script_dir(Old__gs="x")
+out, err = run(["gsheets", "script-pull", "ID", dst], sheets=book)
+check("a pull writes every project file under its local name",
+      open(os.path.join(dst, "Code.gs")).read().endswith("/* by hand */ }\n")
+      and os.path.exists(os.path.join(dst, "appsscript.json")), out.strip())
+check("and names, without deleting, a script file the project lacks",
+      "Old.gs" in err and os.path.exists(os.path.join(dst, "Old.gs")), err.strip())
+os.remove(os.path.join(dst, "Old.gs"))
+
+with open(os.path.join(dst, "Helper.gs"), "w") as f:
+    f.write("function helper() {}\n")
+out, _ = run(["gsheets", "script-push", "ID", dst], sheets=book)
+check("after a pull the push goes through, reporting just what it adds",
+      out.strip() == "pushed: added Helper.gs", out.strip())
+
+os.remove(os.path.join(dst, "Helper.gs"))
+out, _ = run(["gsheets", "script-push", "ID", dst], sheets=book)
+check("a file left out of the directory is removed from the project, and said so",
+      "removed Helper.gs" in out and not any(f["name"] == "Helper" for f in projects.files),
+      out.strip())
+
+edit_by_hand("// edited by hand\n")
+out, _ = run(["gsheets", "script-push", "--force", "ID", dst], sheets=book)
+check("--force overwrites an edit made in the editor", "changed Code.gs" in out, out.strip())
+
+busy = script_dir(Code__gs="// unpushed work\n", README__md="notes")
+run(["gsheets", "script-pull", "ID", busy], sheets=book)
+check("a pull leaves alone a local file that differs from the project's, naming it",
+      "Code.gs in" in str(LAST_EXIT)
+      and open(os.path.join(busy, "Code.gs")).read() == "// unpushed work\n", str(LAST_EXIT)[:80])
+out, _ = run(["gsheets", "script-pull", "--force", "ID", busy], sheets=book)
+project_code = next(f["source"] for f in projects.files if f["name"] == "Code")
+check("--force overwrites it, and a file beside the code is no obstacle to a pull",
+      open(os.path.join(busy, "Code.gs")).read() == project_code and "pulled" in out,
+      out.strip()[:60])
+plain = os.path.join(SCRATCH, "plain.txt")
+open(plain, "w").close()
+run(["gsheets", "script-pull", "ID", plain], sheets=book)
+check("a pull into a file is refused", "is a file, not a directory" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+
+# A copy of the spreadsheet carries its metadata, so its record names the original's project.
+copied, original = Recorded(), Projects(parent="ORIGINAL")
+copied.metadata = [dict(m) for m in book.metadata]
+original.files = [dict(f) for f in projects.files]
+gscripts.api = lambda: original
+refused = []
+for argv in (["script", "ID"], ["script-pull", "ID", script_dir()], ["script-push", "ID", src]):
+    run(["gsheets", *argv], sheets=copied)
+    refused.append("bound to ORIGINAL" in str(LAST_EXIT))
+check("on a copy carrying the original's record, every command refuses rather than reach it",
+      all(refused) and not any(c[0] == "script.updateContent" for c in calls), str(refused))
+gscripts.api = lambda: projects
+
+out, _ = run(["gsheets", "script-push", "--dry-run", "ID", script_dir(Code__gs="// new\n")],
+             sheets=book)
+check("a dry run previews the replacement and sends nothing",
+      not any(sent) and "// new" in out, out[:80])
+
+tidy = script_dir()
+run(["gsheets", "script-pull", "--dry-run", "ID", tidy], sheets=book)
+check("a dry-run pull writes no file and sends nothing", not os.listdir(tidy) and not any(sent),
+      str(os.listdir(tidy)))
+
+# A push that landed while its record write did not: the record lags, the project does not.
+book.metadata[0]["metadataValue"] = json.dumps(dict(book.record()[0], digest="stale"))
+out, _ = run(["gsheets", "script-push", "ID", dst], sheets=book)
+check("a project that already holds the directory's files is no conflict, however old the record",
+      "nothing to push" in out and book.record()[0]["digest"] == gscripts.digest(projects.files)
+      and not any(c[0] == "script.updateContent" for c in calls), out.strip())
+
+with open(os.path.join(dst, "Latin1.gs"), "wb") as f:
+    f.write("// Größe\n".encode("latin-1"))
+run(["gsheets", "script-push", "ID", dst], sheets=book)
+check("a file that is not UTF-8 is refused by name, not with a traceback",
+      "Latin1.gs is not UTF-8" in str(LAST_EXIT), str(LAST_EXIT)[:60])
+os.remove(os.path.join(dst, "Latin1.gs"))
+
+
+class Unanswered(Projects):
+    """A create that went out and got no answer – SendOnce's refusal to resend it."""
+
+    def create(self, body=None):
+        calls.append(("script.create", body))
+
+        class Lost:
+            def execute(self, **kw):
+                raise gauth.ToolError("the write went out, but no answer came back "
+                                      "(TimeoutError), so it may have landed.")
+        return Lost()
+
+
+class Unwritable(Recorded):
+    """A spreadsheet whose metadata write fails – the network gone after the create."""
+
+    def batchUpdate(self, **kw):
+        raise ConnectionResetError("connection reset")
+
+
+mute = Projects()
+gscripts.api = lambda: mute
+run(["gsheets", "script-push", "ID", src], sheets=Unwritable())
+check("a project created but not recorded is named, with the adopt that records it",
+      "created project S1" in str(LAST_EXIT) and "`script-adopt S1`" in str(LAST_EXIT),
+      str(LAST_EXIT)[:80])
+
+lost, unrecorded = Unanswered(), Recorded()
+gscripts.api = lambda: lost
+run(["gsheets", "script-push", "ID", src], sheets=unrecorded)
+check("a create whose answer was lost says to look for the project and adopt it, not to push again",
+      "script-adopt" in str(LAST_EXIT) and "second one" in str(LAST_EXIT)
+      and not unrecorded.metadata, str(LAST_EXIT)[:80])
+gscripts.api = lambda: projects
+
+run(["gsheets", "script-push", "ID", script_dir(Code__gs="x", README__md="notes")], sheets=book)
+check("a directory holding anything else is refused, since a push replaces everything",
+      "README.md" in str(LAST_EXIT) and not any(sent), str(LAST_EXIT)[:80])
+
+run(["gsheets", "script-push", "ID", script_dir(Code__gs="a", Code__js="b")], sheets=book)
+check("two local files for one project file are refused",
+      "same project file 'Code'" in str(LAST_EXIT), str(LAST_EXIT)[:80])
+
+try:
+    gscripts.local_path(SCRATCH, {"name": "../evil", "type": "SERVER_JS"})
+    escaped = ""
+except gauth.ToolError as err:
+    escaped = str(err)
+check("a project file whose name leads out of the directory is never written",
+      "no path inside" in escaped, escaped[:60])
+
+fresh, stranger = Recorded(), Projects(parent="OTHER")
+stranger.files = [dict(MANIFEST)]     # every real project holds one
+gscripts.api = lambda: stranger
+run(["gsheets", "script-adopt", "ID", "S9"], sheets=fresh)
+check("adopting a project bound to another file is refused, naming it",
+      "bound to OTHER" in str(LAST_EXIT) and not fresh.metadata, str(LAST_EXIT)[:80])
+
+stranger.parent = None
+run(["gsheets", "script-adopt", "ID", "S9"], sheets=fresh)
+check("and so is a standalone project", "is standalone" in str(LAST_EXIT) and not fresh.metadata,
+      str(LAST_EXIT)[:60])
+
+stranger.parent = "ID"
+out, _ = run(["gsheets", "script-adopt", "ID", "S9"], sheets=fresh)
+check("a project made in the editor is recorded once it proves bound here",
+      fresh.record() == [{"scriptId": "S9"}], str(fresh.record()))
+run(["gsheets", "script-push", "ID", src], sheets=fresh)
+check("and its first push waits for a pull, so nothing made by hand is lost unseen",
+      "`script-pull` it first" in str(LAST_EXIT) and not any(sent), str(LAST_EXIT)[:80])
+
+run(["gsheets", "script-adopt", "ID", "S10"], sheets=fresh)
+check("a second adopt does not silently replace the record",
+      "already records project S9" in str(LAST_EXIT), str(LAST_EXIT)[:80])
+run(["gsheets", "script-adopt", "--force", "ID", "S10"], sheets=fresh)
+check("--force replaces it", fresh.record() == [{"scriptId": "S10"}], str(fresh.record()))
+run(["gsheets", "script-pull", "ID", script_dir()], sheets=fresh)
+out, _ = run(["gsheets", "script-adopt", "ID", "S10"], sheets=fresh)
+check("adopting the recorded project again changes nothing, keeping what was pulled",
+      "recorded on this spreadsheet already" in out and "digest" in fresh.record()[0]
+      and not any(sent), out.strip())
+check("each command is a Client method too, under the name a caller would guess",
+      all(callable(getattr(gsheets.Client, m, None))
+          for m in ("script", "script_pull", "script_push", "script_adopt")))
+
+run(["gsheets", "get", "--force", "ID", "A1"])
+check("--force is refused off the three commands it serves",
+      "applies to `script-pull`, `script-push` and `script-adopt`" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+
+gscripts.api = real_scripts_api
+try:
+    gscripts.api()
+    check("without the scope the commands name the auth.py option that adds it", False)
+except gauth.ToolError as err:
+    check("without the scope the commands name the auth.py option that adds it",
+          "auth.py --scripts" in str(err), str(err)[:80])
+
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

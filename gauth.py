@@ -754,15 +754,17 @@ def http_error_message(err):
     return f"HTTP {status}: {detail}"
 
 
-def require_scope(scope, what):
+def require_scope(scope, what, how=""):
     """Fail with the fix rather than Google's opaque 403.
 
     A token predating a scope keeps working for everything it already covers, so
-    what is missing is one browser consent, not a reinstall.
+    what is missing is one browser consent, not a reinstall. `how` is the auth.py
+    option that asks for an opt-in scope.
     """
     if scope not in (token_data().get("scopes") or []):
+        command = os.path.join(HERE, "auth.py") + (f" {how}" if how else "")
         raise ToolError(
             f"this token carries no {what} scope.\n"
-            f"Run  {os.path.join(HERE, 'auth.py')}  once and consent again – same\n"
+            f"Run  {command}  once and consent again – same\n"
             "account, existing access kept, nothing else to change."
         )

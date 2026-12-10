@@ -102,6 +102,38 @@ many are in use, and spending the last one warns. At the cap the editor's refusa
 `name-version` refuses a new name itself – and says to ask whoever set a name before clearing it,
 since only a named version is safe from being merged away.
 
+## Apps Script
+
+A spreadsheet can carry an Apps Script project of its own – an `onEdit` trigger that reformats a
+table when one input changes, say:
+
+- `gsheets script-push <sheet> <dir>` creates the project, bound to the spreadsheet, on first push,
+  and from then on makes it hold exactly the directory's files.
+- `gsheets script-pull <sheet> <dir>` writes its files into a directory, and `gsheets script <sheet>`
+  lists them with the editor's link.
+- `gsheets script-adopt <sheet> <script-id>` records a project made by hand in the editor.
+
+Setting it up takes three things, once:
+
+- the Apps Script API in the Cloud project of step 1
+- Google's own switch for it on the account, "Google Apps Script API" at
+  https://script.google.com/home/usersettings – while it is off, Google refuses to create a project
+  (measured)
+- the scope, `auth.py --scripts` – opt-in, because a token carrying it can rewrite the code that runs
+  inside any spreadsheet its account can edit
+
+`auth.py --scripts` checks the first two right after the consent and warns about each.
+
+Google's API finds no project from its spreadsheet, so the first push records the project's id on
+the spreadsheet itself, as developer metadata, where every later command – and every other session –
+reads it. A push replaces the project's files wholesale, so it refuses when the project changed since
+it was last pulled or pushed – an edit in the editor – unless `--force`, and a pull leaves a local
+file that differs alone likewise. Every command first checks that the recorded project is bound to
+this very spreadsheet: a copy may carry the original's record, and a push from it would otherwise
+rewrite the original's code. A new project runs in its spreadsheet's time zone, where Google's
+default is New York's (measured). The API deletes no project, so try it on a spreadsheet you can
+trash.
+
 ## Setup
 
 Steps 1 and 2 are browser work in your own Google account, once per account – a second machine
@@ -119,6 +151,8 @@ owns. Then enable all three APIs:
 - https://console.cloud.google.com/apis/library/drive.googleapis.com – at most for writing Drive
   file chips through `batch`, not measured with it off; everything else works without it, and
   `auth.py` warns when it is off
+- https://console.cloud.google.com/apis/library/script.googleapis.com – only for `gsheets script-*`,
+  which also needs `auth.py --scripts` (**Apps Script** below)
 
 Another API later goes in this same project: `gsheets whoami` prints its id, and the library for it
 is at `https://console.cloud.google.com/apis/library?project=<id>`. A missing one surfaces as
@@ -282,8 +316,8 @@ Opens a browser consent and rewrites `token.json`, keeping a `.bak`. It refuses 
 the consent lands on a different Google account than the token records, so an accidental sign-in
 as the wrong user cannot orphan the existing spreadsheets. Needed only when scopes change or the
 refresh token is revoked; expiry alone is handled automatically. A consent only ever adds: it asks
-again for every scope the token already holds, so a token holding the full `drive` scope of earlier
-versions keeps it – delete `token.json` first to narrow one. A token from before the Drive scope
-keeps working for everything but writing file chips. The old token stays behind in
-`token.json.bak`, and a new consent need not revoke it, so delete that file once the new token
-works.
+again for every scope the token already holds, so `--scripts` need not be repeated, and a token
+holding the full `drive` scope of earlier versions keeps it – delete `token.json` first to narrow
+one. A token from before the Drive scope keeps working for everything but writing file chips. The
+old token stays behind in `token.json.bak`, and a new consent need not revoke it, so delete that
+file once the new token works.

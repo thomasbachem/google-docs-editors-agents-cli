@@ -25,6 +25,7 @@ OFFLINE = object()     # a consent whose token exchange found no network
 SAID = []              # what the last run_case exited with
 ASKED = []             # the scopes the last run_case's consent asked for
 DRIVE = "https://www.googleapis.com/auth/drive"
+SCRIPTS = "https://www.googleapis.com/auth/script.projects"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Every throwaway file goes in here, removed on the way out however the run ends
@@ -71,9 +72,11 @@ class StubService:
             def get(self, **kw):
                 return type("Req", (), {"execute": lambda _s: (_ for _ in ()).throw(outer._err)})()
 
+            create = get
+
         return E()
 
-    spreadsheets = documents = files = _endpoint
+    spreadsheets = documents = files = projects = _endpoint
 
 
 def stub_build(disabled=(), err=None):
@@ -112,8 +115,9 @@ class FakeFlow:
 
 
 def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_source,
-             client={"installed": {}}):
+             client={"installed": {}}, argv=()):
     ASKED.clear()
+    saved_argv, sys.argv = sys.argv, ["auth.py", *argv]
     d = tempfile.mkdtemp(dir=SCRATCH)
     shutil.copy(SRC, os.path.join(d, "auth.py"))
     shutil.copy(GAUTH, os.path.join(d, "gauth.py"))
@@ -141,6 +145,7 @@ def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_sour
         code = 1 if e.code else 0
         SAID[:] = [str(e.code)]
     finally:
+        sys.argv = saved_argv
         sys.path.remove(d)
         sys.modules.pop("auth", None)
         sys.modules.pop("gauth", None)
@@ -214,6 +219,16 @@ run_case("re-auth of a token holding more than the defaults", broad, jwt("a@b.de
          "a@b.de", "id_token")
 asked("the re-consent asks for what the token already holds, so it never narrows",
       DRIVE in ASKED and DRIVE + ".readonly" in ASKED, str(ASKED))
+run_case("re-auth with --scripts", broad, jwt("a@b.de"), 0, "a@b.de", "id_token",
+         argv=["--scripts"])
+asked("--scripts adds the Apps Script scope to the rest",
+      SCRIPTS in ASKED and DRIVE in ASKED, str(ASKED))
+run_case("fresh auth without --scripts", None, jwt("a@b.de"), 0, "a@b.de", "id_token")
+asked("the Apps Script scope is opt-in", SCRIPTS not in ASKED, str(ASKED))
+run_case("a mistyped option is refused before any consent", None, jwt("a@b.de"), 1, None, None,
+         argv=["--script"])
+asked("naming the option there is", not ASKED and "--scripts" in (SAID[0] if SAID else ""),
+      SAID[0] if SAID else "")
 
 print("\n=== auth.py: adopting the downloaded client ===")
 
@@ -282,12 +297,28 @@ try:
     # Consent succeeds whether or not the project has the APIs turned on, so the
     # 403 otherwise arrives at first real use. Measured live: an enabled API
     # answers 404 to a probe for an id that cannot exist.
-    def warned(build):
+    def warned(build, scripts=False):
         mod.build = build
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
-            mod.warn_disabled_apis(None)
+            mod.warn_disabled_apis(None, scripts=scripts)
         return buf.getvalue()
+
+    check("Apps Script is probed only for a token that asked for it",
+          warned(stub_build(disabled=("script",))) == "")
+    out = warned(stub_build(disabled=("script",)), scripts=True)
+    check("and then a project without the API is told at setup",
+          "Apps Script API is not enabled" in out and "script-*" in out,
+          out.strip().splitlines()[1][:70] if out.strip() else "silent")
+    # Google's answer to the create probe while the account-level switch is off, measured.
+    out = warned(stub_build(err=http_error(
+        403, "User has not enabled the Apps Script API. Enable it by visiting "
+             "https://script.google.com/home/usersettings then retry. If you enabled this "
+             "API recently, wait a few minutes for the action to propagate to our systems "
+             "and retry.")), scripts=True)
+    check("the account's own Apps Script switch is named apart from the project's",
+          "switched off for this account" in out and "usersettings" in out,
+          out.strip().splitlines()[0][:70] if out.strip() else "silent")
 
     out = warned(stub_build(disabled=("sheets",)))
     check("a disabled API is named during setup, not at first use",

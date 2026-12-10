@@ -2,15 +2,17 @@
 """One-time (re-)authorization for gsheets: opens a browser consent for the
 "Sheets CLI" OAuth client and stores the refresh token in token.json.
 
-    python3 auth.py [path-to-the-downloaded-client-json]
+    python3 auth.py [--scripts] [path-to-the-downloaded-client-json]
 
 Scopes: spreadsheets and documents (read/write the contents of sheets and
 docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
-exist so the tools can report which Google account they act as.
+exist so the tools can report which Google account they act as. --scripts adds
+script.projects for `gsheets script-*`, opt-in because a token carrying it can
+rewrite the code that runs inside any spreadsheet the account can edit.
 
 A re-consent keeps every scope the current token holds, so it only ever adds –
-a token granted more than the defaults keeps it. Narrowing one takes deleting
-token.json first.
+`--scripts` need not be repeated, and a token granted more than the defaults
+keeps it. Narrowing one takes deleting token.json first.
 
 drive.readonly is there for Drive file chips: writing one makes Google read the
 linked file, which it refuses without a Drive scope, and drive.file does not
@@ -53,6 +55,8 @@ SCOPES = [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
 ]
+# Asked for only when named – see the module docstring.
+OPTIONAL = {"--scripts": "https://www.googleapis.com/auth/script.projects"}
 
 
 def email_from_id_token(raw):
@@ -106,7 +110,7 @@ def adopt_client(dest, given=""):
     return True
 
 
-def warn_disabled_apis(creds):
+def warn_disabled_apis(creds, scripts=False):
     """Say which API is off while the caller is still doing setup.
 
     Enabling one and forgetting the other is easy, and consent succeeds either
@@ -131,20 +135,36 @@ def warn_disabled_apis(creds):
     disabled". Only a Drive file chip might need it, so that warning says so
     rather than condemning the tools.
     """
-    for name, version, ask, fails in (
+    probes = [
         ("Sheets", ("sheets", "v4"), lambda s: s.spreadsheets().get(spreadsheetId=NO_SUCH_ID),
          "gsheets will fail on first use"),
         ("Docs", ("docs", "v1"), lambda s: s.documents().get(documentId=NO_SUCH_ID),
          "gdocs will fail on first use"),
         ("Drive", ("drive", "v3"), lambda s: s.files().get(fileId=NO_SUCH_ID),
          "writing a Drive file chip through `batch` may fail – not measured with the API off"),
-    ):
+    ]
+    if scripts:
+        # A create, not a get: a get for an id that cannot exist is refused as malformed
+        # (400) before the account's own switch is looked at, so it stays silent with the
+        # switch off. A create bound to a file that cannot exist answers 403 naming the
+        # switch while it is off, and 400 once it is on, creating nothing (measured
+        # 2026-12-10).
+        probes.append(("Apps Script", ("script", "v1"),
+                       lambda s: s.projects().create(
+                           body={"title": "probe", "parentId": NO_SUCH_ID}),
+                       "`gsheets script-*` will fail on first use"))
+    for name, version, ask, fails in probes:
         try:
             ask(build(*version, credentials=creds)).execute()
         except HttpError as err:
             text = str(err)
             if "has not been used in project" in text or "SERVICE_DISABLED" in text:
                 print(f"\nWARNING: the {name} API is not enabled in this project, so\n"
+                      f"{fails}. Google says:\n"
+                      f"  {gauth.http_error_message(err)}", file=sys.stderr)
+            elif "script.google.com/home/usersettings" in text:
+                # Apps Script has a second switch, per account rather than per project.
+                print(f"\nWARNING: the Apps Script API is switched off for this account, so\n"
                       f"{fails}. Google says:\n"
                       f"  {gauth.http_error_message(err)}", file=sys.stderr)
         except Exception:
@@ -154,7 +174,12 @@ def warn_disabled_apis(creds):
 
 def main():
     secrets = os.path.join(HERE, "client_secret.json")
-    given = sys.argv[1] if len(sys.argv) > 1 else ""
+    options = [a for a in sys.argv[1:] if a.startswith("--")]
+    unknown = [o for o in options if o not in OPTIONAL]
+    if unknown:
+        sys.exit(f"unknown option {unknown[0]} – the one there is: {', '.join(OPTIONAL)}")
+    paths = [a for a in sys.argv[1:] if not a.startswith("--")]
+    given = paths[0] if paths else ""
     if (given or not os.path.exists(secrets)) and not adopt_client(secrets, given):
         sys.exit(
             f"missing {secrets}\n"
@@ -191,8 +216,9 @@ def main():
 
     # A consent grants exactly what it asks for, so asking for the defaults alone would
     # silently take back whatever else this token holds – a broader Drive scope, say.
-    kept = [s for s in held if s not in SCOPES]
-    scopes = SCOPES + kept
+    wanted = SCOPES + [OPTIONAL[o] for o in options if OPTIONAL[o] not in SCOPES]
+    kept = [s for s in held if s not in wanted]
+    scopes = wanted + kept
     if kept:
         print(f"Keeping what this token holds beyond the defaults: {', '.join(kept)}\n"
               f"(delete {TOKEN} first to narrow it).")
@@ -247,7 +273,7 @@ def main():
 
     print(f"token saved to {TOKEN}")
     print(f"account: {email or 'unknown (no email claim returned)'}")
-    warn_disabled_apis(creds)
+    warn_disabled_apis(creds, scripts=OPTIONAL["--scripts"] in (data.get("scopes") or []))
 
 
 if __name__ == "__main__":

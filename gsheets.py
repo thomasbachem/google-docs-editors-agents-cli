@@ -47,6 +47,13 @@ Usage:
                                               #   older one, and with "" clears it) – macOS only
   gsheets export <sheet> <tab|range> <file>   # what it looks like, as the editor prints
                                               #   it: .pdf, or .png on macOS – below
+  gsheets script <sheet>                      # its bound Apps Script project and files
+  gsheets script-pull <sheet> <dir>           # the project's files into a directory
+                                              #   (--force over local files that differ)
+  gsheets script-push <sheet> <dir>           # a directory's files into it, creating the
+                                              #   project on first push (--force past an
+                                              #   edit made in the editor) – below
+  gsheets script-adopt <sheet> <script-id>    # record a project made in the editor
 
 <sheet> may be a full docs.google.com URL or a bare spreadsheet id.
 --dry-run prints the request a writing command would send, and sends nothing.
@@ -155,6 +162,31 @@ small – a range fixes that. A HIDDEN tab is refused: Google exports one as a
 blank page with HTTP 200, measured, so a preview copy has to stay visible while
 it is exported. The export endpoint throttles on its own – two to five exports
 back to back draw a 429 – so `export` waits up to 30s, saying so on stderr.
+
+Apps Script – a project bound to the spreadsheet, for an onEdit trigger, say. It
+needs the token's opt-in scope (`auth.py --scripts`), the Apps Script API in the
+token's Cloud project, and the account's own switch for it at
+script.google.com/home/usersettings – while that is off, Google refuses to create a
+project (measured). `auth.py --scripts` warns about either. Nothing in Google's API
+finds the project bound to a spreadsheet, so `script-push` records the id it creates
+on the spreadsheet itself, as developer metadata, and every other command reads it
+there. A project made by hand in the editor is unknown until `script-adopt` records
+it – Project Settings in the editor shows its id. The API cannot delete a project,
+so try this on a spreadsheet you can trash.
+  • `script-pull` writes the project's files: Code.gs, page.html, appsscript.json.
+    A local file that differs from the project's is left alone unless --force – it
+    may be work not pushed yet – and other files in the directory are no concern.
+  • Every command checks that the recorded project is bound to THIS spreadsheet. A
+    copy of the spreadsheet may carry the original's record, and a push from it
+    would otherwise rewrite the original's code; the copy's own project, copied
+    along, shows its id under Project Settings for `script-adopt --force`.
+  • `script-push` makes the project hold EXACTLY the directory's files – one left
+    out is deleted from the project. Anything else in the directory is refused, and
+    an appsscript.json left out is kept as the project has it – a NEW project's set
+    to the spreadsheet's time zone, where Google's own default is New York's
+    (measured), so a date a trigger writes lands right. A push refuses when
+    the project changed since it was last pulled or pushed – an edit in the editor –
+    unless --force; pull into another directory and merge instead.
 
 Several ranges in one call – the difference between one request and N against
 a quota that counts calls, not requests:
@@ -332,6 +364,7 @@ import time
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gscripts
 import gversions
 from gauth import (DryRun, RetryingRequest, ToolError, account, as_int, credentials,
                    http_error_message, human_size, load_json, network_failure, project, send,
@@ -1384,6 +1417,22 @@ class Client(gcomments.Threads):
         """
         return gversions.set_name(gversions.SHEETS, self.id, label, rev, self.dry)
 
+    def script(self):
+        """The bound Apps Script project as (scriptId, files), or None where none is recorded."""
+        return gscripts.show(self, gscripts.api())
+
+    def script_pull(self, path, force=False):
+        """The project's files into `path` – see gscripts.pull()."""
+        return gscripts.pull(self, gscripts.api(), path, force)
+
+    def script_push(self, path, force=False):
+        """`path`'s files into the project, creating it on first push – see gscripts.push()."""
+        return gscripts.push(self, gscripts.api(), path, force)
+
+    def script_adopt(self, script_id, force=False):
+        """Record a project made in the editor; False where it was recorded already."""
+        return gscripts.adopt(self, gscripts.api(), script_id, force)
+
     def export(self, target, fit="width"):
         """A tab, or a range on one, as the PDF the editor would print – the bytes.
 
@@ -1447,7 +1496,7 @@ def create(title, service=None, dry=False):
 def dispatch():
     values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev"),
                                       ("--dry-run", "--json", "--duplicates", "--sizes",
-                                       "--row-numbers", "--all"))
+                                       "--row-numbers", "--all", "--force"))
     if values["fields"] == "":
         raise ToolError("--fields= is empty – drop the option to use the default mask")
     fields, dry = values["fields"] or "", "--dry-run" in flags
@@ -1464,6 +1513,8 @@ def dispatch():
         raise ToolError("--all applies to `comments`")
     if "--sizes" in flags and cmd != "reset":
         raise ToolError("--sizes applies to `reset`")
+    if "--force" in flags and cmd not in ("script-pull", "script-push", "script-adopt"):
+        raise ToolError("--force applies to `script-pull`, `script-push` and `script-adopt`")
     if "--row-numbers" in flags and cmd not in ("get", "json"):
         raise ToolError("--row-numbers applies to `get` and `json`")
     if values["count"] is not None and cmd != "insert-rows":
@@ -1495,7 +1546,7 @@ def dispatch():
               "delete-rows": 3, "batch": 1, "update-many": 1, "reset": 1,
               "insert-rows": 2, "group-rows": 3, "ungroup-rows": 3,
               "note": 2, "note-many": 1, "comment": 2, "name-version": 1, "export": 2,
-              **gcomments.NEEDED}.get(cmd, 0)
+              **gcomments.NEEDED, **gscripts.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <sheet>, got "
                         f"{len(args)} – run `gsheets` for usage")
@@ -1703,6 +1754,9 @@ def dispatch():
 
     elif cmd in gcomments.COMMANDS:
         gcomments.run_command(cmd, sheet, args, flags, comment_lines)
+
+    elif cmd in gscripts.COMMANDS:
+        gscripts.run_command(cmd, sheet, args, "--force" in flags)
 
     else:
         print(f"unknown command: {cmd}", file=sys.stderr)

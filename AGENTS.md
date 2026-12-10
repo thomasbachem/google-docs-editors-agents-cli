@@ -18,6 +18,7 @@ and worth reading before you add a flag.
 | `gauth.py` | shared token handling, flag parsing, retries, error formatting, the IPv6/IPv4 race |
 | `gcomments.py` | the comment threads both share – each CLI places them by their anchors, on a cell or an index range |
 | `gversions.py` | the version history both share – the tiles read over OAuth, the naming over Chrome's session |
+| `gscripts.py` | Apps Script projects bound to a spreadsheet – an opt-in scope, the project's id recorded on the sheet as developer metadata |
 | `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |
 | `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
@@ -70,6 +71,10 @@ Putting them back:
 - Pending suggestions: the ids on `gdocs index`'s `suggested` rows, then `gdocs withdraw <doc>
   <id> …`, which withdraws them without a trace – suggested text only, since a suggested style
   change or table row has no row there
+
+Apps Script is the one thing these surfaces cannot take: no API deletes a project, so one bound to
+`gsheet Scratch` would stay for good. Measure `script-*` on a throwaway spreadsheet instead, trashed
+afterwards – which no command here does, so it needs the maintainer's go-ahead each time.
 
 `gsheets delete-rows` is structural: it shrinks the grid rather than blanking cells, so restore the
 count with `appendDimension` through `gsheets batch`, or with `insert-rows` at a given position.

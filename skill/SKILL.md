@@ -1,6 +1,6 @@
 ---
 name: google-sheets-docs
-description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, able to edit contents the Drive connector cannot, and checking for silent bad writes the Sheets and Docs connectors let through. Prefer them over those connectors for any edit, and use them too when an edit by another route has stalled."
+description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history, Apps Script. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, able to edit contents the Drive connector cannot, and checking for silent bad writes the Sheets and Docs connectors let through. Prefer them over those connectors for any edit, and use them too when an edit by another route has stalled."
 ---
 
 # Google Sheets and Docs through their APIs
@@ -109,6 +109,9 @@ In Sheets:
 - **`objects` sees what `get` and `cells` cannot** - conditional formats, row groups,
   charts, merges - and counts duplicates, which is how a job run twice stacks rules
   invisibly until the sheet crawls.
+- **`script-push` binds Apps Script code to a sheet** - an `onEdit` trigger, say - from
+  a folder; `script-pull` fetches it back. It needs a one-time `auth.py --scripts`, which
+  `gsheets` names when missing.
 - **`comments` lists the open threads with the cell each is on**; `reply`, `resolve` and
   `reopen` take the id it prints, and `comment` starts a thread on one cell, its marker
   shown there as if typed. A thread whose row, column or tab was deleted says so. A `note`

@@ -438,6 +438,34 @@ rasterizes at 72 dpi and only enlarges that, so text at 2000 px is a blur. Since
 renders, a PNG asks for `scale=4`. Without Quick Look a PDF serves the same check – Claude's own
 file reading renders a PDF's pages as images alongside their text.
 
+## Apps Script projects
+
+`gsheets script-*` drive the Apps Script API (`script.googleapis.com/v1/projects`). Measured on
+2026-12-10, with a token carrying `script.projects` and the API on in its Cloud project:
+
+| Asked for | What came back |
+|---|---|
+| `projects.create` with `parentId` = a spreadsheet in a **shared drive** | a project bound to it – `projects.get` names the spreadsheet as `parentId` |
+| The same while the account's switch at script.google.com/home/usersettings is off | HTTP 403 "User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry." – switched on again, creates went through at once |
+| `projects.get` for an id that cannot exist, switch off or on | HTTP 400 "Request contains an invalid argument." either way – the id's form is refused before the switch is looked at |
+| `projects.create` bound to a file that cannot exist, switch on | HTTP 400, and no project made |
+| A new project's `appsscript.json` | `timeZone` America/New_York, on spreadsheets running on `Etc/GMT` – not the spreadsheet's zone |
+| `updateContent` with that manifest's `timeZone` set to the spreadsheet's | accepted, and read back as sent |
+| A second `projects.create` on the same spreadsheet | a second bound project beside the first |
+
+Nothing in the API leads from a spreadsheet to its project – `projects` offers create, get,
+getContent, getMetrics and updateContent – so `script-push` records the id on the spreadsheet as
+developer metadata (`gsheets.appsScriptProject`, spreadsheet-level, visibility `DOCUMENT`), which a
+Sheets read returns to anyone who can open the file. Nor does the API delete a project, so the
+measurements ran on a throwaway sheet, trashed afterwards – its projects still answered `projects.get`
+while it sat in the trash. Because a second project can be bound beside the first, `script-adopt`
+refuses to replace a record without `--force`, and leaves the project it drops as it was.
+
+`auth.py --scripts` probes with that create bound to an impossible file after the consent: the 403
+names the account's switch, while a get would answer 400 whatever the switch says. Not measured
+here: whether a simple trigger fires – Google's documentation says an execution or an API write never
+fires one, only an edit in the editor does.
+
 ## Three locale conventions in one call
 
 A `de_DE` workbook runs three different conventions at once, and two of them point opposite ways.
