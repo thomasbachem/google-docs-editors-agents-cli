@@ -281,8 +281,9 @@ says so. If you would rather the pair never left the machine, that dialog is whe
 Opens a browser consent and rewrites `token.json`, keeping a `.bak`. It refuses to overwrite when
 the consent lands on a different Google account than the token records, so an accidental sign-in
 as the wrong user cannot orphan the existing spreadsheets. Needed only when scopes change or the
-refresh token is revoked; expiry alone is handled automatically. A token from before the Drive scope
-keeps working for everything but writing file chips, and one holding the full `drive` scope of
-earlier versions keeps working too – a consent here trades it for `drive.readonly`. The old token
-stays behind in `token.json.bak`, and a new consent need not revoke it, so delete that file once
-the new token works.
+refresh token is revoked; expiry alone is handled automatically. A consent only ever adds: it asks
+again for every scope the token already holds, so a token holding the full `drive` scope of earlier
+versions keeps it – delete `token.json` first to narrow one. A token from before the Drive scope
+keeps working for everything but writing file chips. The old token stays behind in
+`token.json.bak`, and a new consent need not revoke it, so delete that file once the new token
+works.

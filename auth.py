@@ -8,6 +8,10 @@ Scopes: spreadsheets and documents (read/write the contents of sheets and
 docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
 exist so the tools can report which Google account they act as.
 
+A re-consent keeps every scope the current token holds, so it only ever adds –
+a token granted more than the defaults keeps it. Narrowing one takes deleting
+token.json first.
+
 drive.readonly is there for Drive file chips: writing one makes Google read the
 linked file, which it refuses without a Drive scope, and drive.file does not
 reach a file made in the editor (both measured – REFERENCE.md, "Smart chips").
@@ -176,13 +180,22 @@ def main():
             "replace this file – see README.md, step 2."
         )
 
-    previous = ""
+    previous, held = "", []
     if os.path.exists(TOKEN):
         try:
-            previous = json.load(open(TOKEN)).get("email", "")
+            old = json.load(open(TOKEN))
+            previous, held = old.get("email", ""), old.get("scopes") or []
         except Exception:
             pass
         shutil.copy2(TOKEN, TOKEN + ".bak")
+
+    # A consent grants exactly what it asks for, so asking for the defaults alone would
+    # silently take back whatever else this token holds – a broader Drive scope, say.
+    kept = [s for s in held if s not in SCOPES]
+    scopes = SCOPES + kept
+    if kept:
+        print(f"Keeping what this token holds beyond the defaults: {', '.join(kept)}\n"
+              f"(delete {TOKEN} first to narrow it).")
 
     # An agent driving this sees the command stop producing output and has to decide
     # whether it hung. Say that the wait is the design, and how long it lasts.
@@ -191,7 +204,7 @@ def main():
     if previous:
         print(f"Sign in as {previous} – the account the existing sheets belong to.")
 
-    flow = InstalledAppFlow.from_client_secrets_file(secrets, SCOPES)
+    flow = InstalledAppFlow.from_client_secrets_file(secrets, scopes)
     try:
         creds = flow.run_local_server(port=0, timeout_seconds=CONSENT_TIMEOUT)
     except WSGITimeoutError:

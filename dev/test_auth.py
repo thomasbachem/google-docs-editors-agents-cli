@@ -23,6 +23,8 @@ from googleapiclient.errors import HttpError
 TIMED_OUT = object()   # a consent nobody ever completed
 OFFLINE = object()     # a consent whose token exchange found no network
 SAID = []              # what the last run_case exited with
+ASKED = []             # the scopes the last run_case's consent asked for
+DRIVE = "https://www.googleapis.com/auth/drive"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Every throwaway file goes in here, removed on the way out however the run ends
@@ -111,6 +113,7 @@ class FakeFlow:
 
 def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_source,
              client={"installed": {}}):
+    ASKED.clear()
     d = tempfile.mkdtemp(dir=SCRATCH)
     shutil.copy(SRC, os.path.join(d, "auth.py"))
     shutil.copy(GAUTH, os.path.join(d, "gauth.py"))
@@ -124,11 +127,11 @@ def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_sour
     sys.modules.pop("auth", None)
     sys.modules.pop("gauth", None)
     auth = importlib.import_module("auth")
-    auth.InstalledAppFlow = type("F", (), {
-        "from_client_secrets_file": staticmethod(
-            lambda p, s: FakeFlow(id_token if id_token in (TIMED_OUT, OFFLINE)
-                                  else FakeCreds(id_token)))
-    })
+    def flow(path, scopes):
+        ASKED[:] = list(scopes)
+        return FakeFlow(id_token if id_token in (TIMED_OUT, OFFLINE) else FakeCreds(id_token))
+
+    auth.InstalledAppFlow = type("F", (), {"from_client_secrets_file": staticmethod(flow)})
     auth.build = stub_build()      # the post-consent probe must not reach the network
 
     code = 0
@@ -196,6 +199,21 @@ print(f"  {'ok  ' if check_timeout else 'FAIL'} the consent wait is bounded, not
       f"  timeout_seconds={check_timeout}")
 if not check_timeout:
     fails.append("the consent wait is bounded, not open-ended")
+
+
+def asked(name, ok, detail=""):
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}  {detail}")
+    if not ok:
+        fails.append(name)
+
+
+# A consent grants exactly what it asks for, so asking for the defaults alone would take
+# back a broader scope the token was granted before.
+broad = {"email": "a@b.de", "email_source": "id_token", "scopes": [DRIVE]}
+run_case("re-auth of a token holding more than the defaults", broad, jwt("a@b.de"), 0,
+         "a@b.de", "id_token")
+asked("the re-consent asks for what the token already holds, so it never narrows",
+      DRIVE in ASKED and DRIVE + ".readonly" in ASKED, str(ASKED))
 
 print("\n=== auth.py: adopting the downloaded client ===")
 
