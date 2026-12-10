@@ -574,6 +574,25 @@ shows the field.
 Reading `effectiveFormat` also answers questions `userEnteredFormat` cannot: after a `reset`,
 `effectiveFormat.verticalAlignment` reports `BOTTOM` while `userEnteredFormat` is simply absent.
 
+## Formatting traps, measured
+
+Each found by a session restyling a real model, then measured again on 2026-12-10 against the
+scratch sheet, the editor looked at in Chrome where the API cannot say – the dropdown under
+`PASTE_FORMAT` and the groups side by side on 2026-12-16:
+
+| Sent | What happened |
+|---|---|
+| A border with a `style` and no colour – `{"style": "SOLID"}` | stored as `"colorStyle": {"rgbColor": {}}`, which is black, and drawn black in the editor and the export |
+| A border with an EMPTY colour – `"colorStyle": {}` | stored as sent and drawn nowhere: the editor and the export both show nothing, not even the gridline the border took the place of. So a border is written with its colour every time |
+| A border with no `style` | HTTP 400 "No border style specified" |
+| A conditional format rule carrying a border | HTTP 400 – the rule's format "only supports bold, italic, strikethrough, foreground color and background color" |
+| `appendDimension` of a column beside a last column holding a dropdown | the new column carries the dropdown too, in every row the old one had it |
+| `copyPaste` `PASTE_FORMAT` from a plain column over that | the dropdown stays – `PASTE_DATA_VALIDATION` from a plain column is what removes it |
+| `copyPaste` `PASTE_FORMAT` from a cell with a dropdown | no dropdown comes along – for one cell, several rows and a repeating paste – while bold and a background do. `PASTE_NORMAL` brings it |
+| `insertDimension` of a column inside a collapsed column group | the new column comes in visible while the group's others stay hidden, and the group grows to take it in |
+| `addDimensionGroup` of rows 24–27 beside a group of rows 20–23 | one group, 20–27, at depth 1 – ungrouping 24–27 splits it back, and a row's gap keeps two groups apart |
+| A long wrapped text written into a row never resized, and into one set to 20 px | both rows kept their height, 21 and 20 px, in the API's `pixelSize` and in the editor alike, the text cut to one line. Whether an edit typed in the editor grows a row was not measured |
+
 ## Resetting a tab
 
 Rewriting a cell's value leaves most of the rest of it standing: borders, backgrounds, number
