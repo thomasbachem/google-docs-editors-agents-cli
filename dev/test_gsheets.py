@@ -217,6 +217,40 @@ check("create passes the title verbatim", calls[0][1] == {"properties": {"title"
 out, _ = run(["gsheets", "info", "ID"])
 check("info prints the locale", "locale=de_DE" in out)
 check("info prints tab and sheetId", "'Tab1'" in out and "sheetId=7" in out)
+
+for flag, render in (("--formulas", "FORMULA"), ("--unformatted", "UNFORMATTED_VALUE")):
+    run(["gsheets", "get", flag, "ID", "A1:B2"])
+    one = calls[-1][1].get("valueRenderOption")
+    run(["gsheets", "json", flag, "ID", "A1:B2", "C1"])
+    many = calls[-1][1].get("valueRenderOption")
+    check(f"{flag} asks for {render}, one range or several", one == many == render,
+          f"{one} / {many}")
+run(["gsheets", "get", "ID", "A1"])
+check("without either, values come as the sheet shows them",
+      "valueRenderOption" not in calls[-1][1], str(calls[-1][1]))
+run(["gsheets", "get", "--formulas", "--unformatted", "ID", "A1"])
+check("the two renderings are refused together", "pick one" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+run(["gsheets", "cells", "--formulas", "ID", "A1"])
+check("and off `get` and `json`, pointing `cells` at its own fields",
+      "userEnteredValue" in str(LAST_EXIT), str(LAST_EXIT)[:70])
+
+
+class Raw(Values):
+    def get(self, **kw):
+        calls.append(("values.get", kw))
+        return Exec({"range": "Tab1!A1:C1", "values": [[0.125, True, "=A1*2"]]})
+
+
+class RawSheets(Sheets):
+    def values(self):
+        return Raw()
+
+
+out, _ = run(["gsheets", "get", "--unformatted", "ID", "A1:C1"], sheets=RawSheets())
+check("a raw number or boolean prints as JSON spells it, not as Python's repr",
+      out.strip() == "0.125\ttrue\t=A1*2", repr(out))
+
 run(["gsheets", "update", "ID", "B10", "Dani"])
 check("a bare word for update names the shape it wants, not just the JSON error",
       "invalid JSON" in str(LAST_EXIT) and '[["a", "b"]' in str(LAST_EXIT), str(LAST_EXIT)[:90])

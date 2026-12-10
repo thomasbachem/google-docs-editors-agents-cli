@@ -75,9 +75,9 @@ Either command:
 
 - **Look before you write.** `gsheets info` gives exact tab names, sheet ids and grid
   sizes; `gdocs info` gives tabs and the heading outline. Where the write depends on what
-  is already there, read that first - in Sheets with `cells` rather than `get`, because
-  `get` shows what the sheet displays and `cells` shows what it holds, formulas,
-  validation, links and real errors included.
+  is already there, read that first - in Sheets not with plain `get`, which shows what the
+  sheet displays: `get --formulas` gives the grid as typed, `--unformatted` the raw
+  numbers, and `cells` what else a cell holds - validation, links, real errors.
 - **`--dry-run` prints the request and sends nothing.** Reads still happen, so what it
   prints is what would really go over the wire. Worth a call before anything large.
 - **Spend calls, not requests.** Both quotas count calls. `get`, `json` and `cells` take

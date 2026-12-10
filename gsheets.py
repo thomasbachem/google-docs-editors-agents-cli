@@ -6,8 +6,9 @@ Usage:
   gsheets create <title>                      # create new spreadsheet, prints its URL
   gsheets info   <sheet>                      # spreadsheet title, tabs, sheet ids, grid sizes
   gsheets get    <sheet> [A1range ...]        # print values as TSV (default: first tab)
-                                              #   --row-numbers prefixes the sheet row
-  gsheets json   <sheet> [A1range ...]        # print values as JSON (--row-numbers too)
+                                              #   --row-numbers prefixes the sheet row,
+                                              #   --formulas / --unformatted – below
+  gsheets json   <sheet> [A1range ...]        # print values as JSON (the same flags)
   gsheets update <sheet> <A1range> <json>     # write cells, e.g. '[["a","b"],["c","d"]]'
   gsheets update-many <sheet> <json>          # write SEVERAL ranges in ONE call – below
   gsheets append <sheet> <A1range> <json>     # append rows after a table
@@ -188,6 +189,19 @@ so try this on a spreadsheet you can trash.
     (measured), so a date a trigger writes lands right. A push refuses when
     the project changed since it was last pulled or pushed – an edit in the editor –
     unless --force; pull into another directory and merge instead.
+
+What `get` and `json` print, measured on a de_DE sheet – 0.125 formatted as a
+percentage, "=A1*2" below it, a date, the boolean TRUE:
+  • by default, what the sheet shows: 12,5%  25,0%  26.05.2023  TRUE
+  • --formulas, each formula as typed and every other cell raw: 0.125  =A1*2
+    45072  true. A formula reads back in the sheet's own syntax –
+    "=ROUND(A1*1,5;2)" – so it goes straight back into `update`. Text the sheet
+    would parse does not: kept as text by an apostrophe, it reads back without
+    one, and written back "=1+1" becomes a formula, "007" the number 7, "1,5"
+    1.5, "26.05.2023" a date and "TRUE" a boolean, measured. `cells
+    --fields=userEnteredValue` tells the kinds apart.
+  • --unformatted, each cell's raw value, formulas evaluated: 0.125  0.25  45072
+    true. A date is its serial number – days since 1899-12-30.
 
 Several ranges in one call – the difference between one request and N against
 a quota that counts calls, not requests:
@@ -495,6 +509,10 @@ DELETE_REQUEST = {
                           lambda v: {"deleteDeveloperMetadata": {
                               "dataFilter": {"developerMetadataLookup": {"metadataId": v}}}}),
 }
+
+# How `get` and `json` render a cell: as shown, its formula as typed, its raw number.
+RENDERS = (None, "FORMULA", "UNFORMATTED_VALUE")
+RENDER_FLAGS = {"--formulas": "FORMULA", "--unformatted": "UNFORMATTED_VALUE"}
 
 # What `update` and `append` take, said wherever they are given something else.
 VALUES_SHAPE = """values are a JSON 2-D array, one list per row – '[["a", "b"], ["c", "d"]]'"""
@@ -1084,24 +1102,31 @@ class Client(gcomments.Threads):
     def first_tab(self):
         return self.info()["sheets"][0]["properties"]["title"]
 
-    def read(self, *ranges):
+    def read(self, *ranges, render=None):
         """Value blocks for any number of ranges, in a single request.
 
         Always a list of {range, values}, whatever the count – the CLI's
-        single-range shortcut is a presentation choice, not this one.
+        single-range shortcut is a presentation choice, not this one. `render` is
+        the API's valueRenderOption: None for values as the sheet shows them,
+        "FORMULA" for formulas as typed, "UNFORMATTED_VALUE" for raw numbers.
         """
+        if render not in RENDERS:
+            raise ToolError(f"read: render must be one of {', '.join(map(str, RENDERS))}, "
+                            f"got {render!r}")
         wanted = list(ranges) or ["'" + self.first_tab().replace("'", "''") + "'"]
+        how = {"valueRenderOption": render} if render else {}
         if len(wanted) == 1:
-            got = self.service.values().get(spreadsheetId=self.id, range=wanted[0]).execute()
+            got = self.service.values().get(spreadsheetId=self.id, range=wanted[0],
+                                            **how).execute()
             # The API's own range, not the request's: a bare tab name comes back
             # resolved ("Tab" -> "Tab!A1:Z997"), which is what row numbers anchor on.
             return [{"range": got.get("range", wanted[0]), "values": got.get("values", [])}]
-        return (self.service.values().batchGet(spreadsheetId=self.id, ranges=wanted)
+        return (self.service.values().batchGet(spreadsheetId=self.id, ranges=wanted, **how)
                 .execute().get("valueRanges", []))
 
-    def rows(self, rng=None):
+    def rows(self, rng=None, render=None):
         """The value grid of one range – the common read."""
-        return self.read(*([rng] if rng else []))[0].get("values", [])
+        return self.read(*([rng] if rng else []), render=render)[0].get("values", [])
 
     def cells(self, *ranges, fields=None):
         """CellData for any number of ranges – links, formats, notes, errors.
@@ -1506,7 +1531,8 @@ def create(title, service=None, dry=False):
 def dispatch():
     values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev"),
                                       ("--dry-run", "--json", "--duplicates", "--sizes",
-                                       "--row-numbers", "--all", "--force"))
+                                       "--row-numbers", "--all", "--force",
+                                       *RENDER_FLAGS))
     if values["fields"] == "":
         raise ToolError("--fields= is empty – drop the option to use the default mask")
     fields, dry = values["fields"] or "", "--dry-run" in flags
@@ -1527,6 +1553,12 @@ def dispatch():
         raise ToolError("--force applies to `script-pull`, `script-push` and `script-adopt`")
     if "--row-numbers" in flags and cmd not in ("get", "json"):
         raise ToolError("--row-numbers applies to `get` and `json`")
+    rendered = [f for f in RENDER_FLAGS if f in flags]
+    if rendered and cmd not in ("get", "json"):
+        raise ToolError(f"{rendered[0]} applies to `get` and `json` – `cells` reads "
+                        f"userEnteredValue and effectiveValue for the same")
+    if len(rendered) > 1:
+        raise ToolError("--formulas and --unformatted are two renderings – pick one")
     if values["count"] is not None and cmd != "insert-rows":
         raise ToolError("--count= applies to `insert-rows`")
     if values["fields"] is not None and cmd != "cells":
@@ -1581,7 +1613,8 @@ def dispatch():
         print(f"  locale={props.get('locale', '?')}  read as {account() or 'unknown account'}")
 
     elif cmd in ("get", "json"):
-        blocks = sheet.read(*args)
+        blocks = sheet.read(*args, render=next(
+            (RENDER_FLAGS[f] for f in RENDER_FLAGS if f in flags), None))
         single = (len(args) <= 1)
         numbered = "--row-numbers" in flags
         if cmd == "json":
@@ -1598,7 +1631,9 @@ def dispatch():
                     print(f"=== {block.get('range', '?')} ===")
                 first = start_row(block.get("range", ""))
                 for i, row in enumerate(block.get("values", [])):
-                    line = "\t".join(str(c) for c in row)
+                    # Unformatted, a cell can be a number or a boolean – printed as JSON
+                    # spells it, so a checked box reads `true` rather than Python's `True`.
+                    line = "\t".join(c if isinstance(c, str) else json.dumps(c) for c in row)
                     print(f"{first + i}\t{line}" if numbered else line)
 
     elif cmd == "update-many":
