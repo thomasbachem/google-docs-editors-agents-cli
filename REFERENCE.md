@@ -438,7 +438,16 @@ A PNG goes through Quick Look (`qlmanage -t -s 2000`), which renders a PDF's fir
 vectors, crisp at any size, in about 0.2 s. `sips` is the obvious first try and the wrong one: it
 rasterizes at 72 dpi and only enlarges that, so text at 2000 px is a blur. Since only the first page
 renders, a PNG asks for `scale=4`. Without Quick Look a PDF serves the same check – Claude's own
-file reading renders a PDF's pages as images alongside their text.
+file reading renders a PDF's pages as images alongside their text, a 4-page export included
+(measured 2026-12-10). Reading chosen pages instead – which a PDF over 10 pages requires – took
+poppler's `pdftoppm`, and failed on a Mac without it.
+
+That one page is also the PNG's weakness. Measured on 2026-12-10 with a 120-row, 5-column table
+under a dark header with light grey lines between its cells: the whole tab as PNG drew the lines,
+but in the image a model reads they were about a pixel wide in a 10-pixel header – the lines a
+session in real use missed, and its user then saw. A PNG of 20 rows and the 4-page PDF both showed
+them plainly. So lines and small text are checked on a range or a PDF, and the whole-tab PNG is
+for the overall shape.
 
 `gdocs export` downloads a document the same way, from
 `https://docs.google.com/document/export?id=…&exportFormat=pdf`, in the document's own page setup.

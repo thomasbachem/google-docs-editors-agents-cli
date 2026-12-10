@@ -172,7 +172,11 @@ landscape, narrow margins, gridlines as the tab shows them. A .pdf fits the
 width and runs onto as many pages as it needs; Claude reads a PDF directly,
 page images included. A .png shrinks the whole of it onto one page and renders
 that through macOS's Quick Look, so it is macOS only, and a long tab comes out
-small – a range fixes that. A HIDDEN tab is refused: Google exports one as a
+small: measured on a 120-row table, the light lines between dark header cells
+were drawn, yet a pixel wide in the image a model reads – the very lines a
+session missed and a person then saw. So check LINES and small text on a range
+of 20 to 40 rows, or in a .pdf, which keeps the width; leave the whole-tab .png
+for the overall shape. A HIDDEN tab is refused: Google exports one as a
 blank page with HTTP 200, measured, so a preview copy has to stay visible while
 it is exported. The export endpoint throttles on its own – two to five exports
 back to back draw a 429 – so `export` waits up to 30s, saying so on stderr.
