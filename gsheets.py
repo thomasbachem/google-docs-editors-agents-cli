@@ -49,7 +49,8 @@ Usage:
   gsheets name-version <sheet> <label>        # name the current version (--rev=<id> an
                                               #   older one, and with "" clears it) – macOS only
   gsheets export <sheet> <tab|range> <file>   # what it looks like, as the editor prints
-                                              #   it: .pdf, or .png on macOS – below
+                                              #   it: .pdf, or .png on macOS (--rev=<id>
+                                              #   as it was in that version) – below
   gsheets script <sheet>                      # its bound Apps Script project and files
   gsheets script-pull <sheet> <dir>           # the project's files into a directory
                                               #   (--force over local files that differ)
@@ -175,6 +176,9 @@ small – a range fixes that. A HIDDEN tab is refused: Google exports one as a
 blank page with HTTP 200, measured, so a preview copy has to stay visible while
 it is exported. The export endpoint throttles on its own – two to five exports
 back to back draw a 429 – so `export` waits up to 30s, saying so on stderr.
+`--rev=<id>` exports the tab as it was in a version `versions` lists – what a
+sheet looked like before a change, measured on any token; the tab is found as
+it is now, so one deleted since cannot be named.
 
 Apps Script – a project bound to the spreadsheet, for an onEdit trigger, say. It
 needs the token's opt-in scope (`auth.py --scripts`), the Apps Script API in the
@@ -383,18 +387,16 @@ import contextlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gexport
 import gscripts
 import gversions
 from gauth import (DryRun, RetryingRequest, ToolError, account, as_int, credentials,
-                   http_error_message, human_size, load_json, network_failure, project, send,
+                   http_error_message, load_json, network_failure, project, send,
                    split_flags)
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -539,16 +541,6 @@ EXPORT_PRINT = {"size": "A4", "portrait": "false", "printtitle": "false", "sheet
                 "left_margin": "0.3", "right_margin": "0.3"}
 EXPORT_FIT = {"width": {"fitw": "true"}, "page": {"scale": "4"}}
 
-# The export endpoint throttles on its own, apart from the API's quota: measured, two to five
-# exports back to back draw an HTTP 429, which lifts within about 15 seconds, while one export
-# every 5 seconds never drew it. These waits outlast that window.
-EXPORT_WAITS = (5, 10, 15)
-
-# Quick Look ships with macOS and renders a PDF's first page crisply at any size, measured,
-# where `sips` only enlarges a 72 dpi raster. The width suits a model's image input.
-QLMANAGE = "/usr/bin/qlmanage"
-PNG_WIDTH = 2000
-
 
 def sheet_id(ref):
     m = re.search(r"/spreadsheets/d/([A-Za-z0-9_-]+)", ref)
@@ -676,65 +668,6 @@ def start_row(a1_range):
     tail = (a1_range or "").rsplit("!", 1)[-1]
     found = re.match(r"\$?[A-Za-z]*\$?(\d+)", tail.split(":")[0])
     return int(found.group(1)) if found else 1
-
-
-def pdf_pages(data):
-    """How many pages a PDF holds, counted off its page objects – 0 if none can be read.
-
-    Google writes them uncompressed, so they can be counted without a PDF library.
-    """
-    return len(re.findall(rb"/Type\s*/Page[^s]", data))
-
-
-def require_quick_look():
-    """Refuse a PNG where Quick Look is missing – before the download, which is throttled."""
-    if not os.path.exists(QLMANAGE):
-        raise ToolError("export: a PNG needs macOS's Quick Look, which this system lacks – "
-                        "write a .pdf instead, which Claude reads directly")
-
-
-def png_from_pdf(data, path):
-    """Render a PDF's first page as a PNG at `path`, through macOS's Quick Look."""
-    require_quick_look()
-    with tempfile.TemporaryDirectory() as scratch:
-        pdf = os.path.join(scratch, "export.pdf")
-        write_bytes(pdf, data)
-        try:
-            subprocess.run([QLMANAGE, "-t", "-s", str(PNG_WIDTH), "-o", scratch, pdf],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-        except subprocess.TimeoutExpired as err:
-            raise ToolError("export: Quick Look did not finish rendering within 60 seconds – "
-                            "write a .pdf instead, which Claude reads directly") from err
-        # Quick Look exits 0 whether or not it rendered, so the file is the only evidence.
-        rendered = pdf + ".png"
-        if not os.path.exists(rendered):
-            raise ToolError("export: Quick Look rendered no PNG from the PDF – write a .pdf "
-                            "instead, which Claude reads directly")
-        shutil.move(rendered, path)
-
-
-def write_bytes(path, data):
-    """Write `data` to `path`, replacing whatever was there."""
-    with open(path, "wb") as f:
-        f.write(data)
-
-
-def write_whole(path, write):
-    """Have `write(part)` fill a sibling of `path`, then move that into place in one step.
-
-    A failure partway – a full disk, say – then leaves a file already at `path` as it
-    was, rather than cut short, and takes the sibling away with it.
-    """
-    part = f"{path}.part"
-    try:
-        write(part)
-        os.replace(part, path)
-    except BaseException:
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise
 
 
 def row_span(start, end, what):
@@ -1602,14 +1535,15 @@ class Client(gcomments.Threads):
         """Record a project made in the editor; False where it was recorded already."""
         return gscripts.adopt(self, gscripts.api(), script_id, force)
 
-    def export(self, target, fit="width"):
+    def export(self, target, fit="width", rev=None):
         """A tab, or a range on one, as the PDF the editor would print – the bytes.
 
         `target` is a tab name or "Tab!A1:H40". `fit` is "width", where a long tab runs onto
         further pages, or "page", which shrinks it onto one. Gridlines show unless the tab
         hides them, as in the editor. A hidden tab is refused, since Google exports one as
-        a blank page without an error (measured). One read for the tab, one download –
-        which waits out an HTTP 429 and says so on stderr.
+        a blank page without an error (measured). `rev` exports the tab as it was in that
+        version, an id `versions` prints – the tab looked up as it is now. One read for the
+        tab, one download – which waits out an HTTP 429 and says so on stderr.
         """
         found = self.service.get(spreadsheetId=self.id, fields=(
             "sheets.properties(sheetId,title,hidden,gridProperties.hideGridlines)")).execute()
@@ -1637,23 +1571,11 @@ class Client(gcomments.Threads):
                   **EXPORT_FIT[fit], "gridlines": "false" if hide else "true"}
         if cells:
             params["range"] = cells
-        session = gversions.oauth_session()
-        for wait in EXPORT_WAITS + (None,):
-            resp = session.get(EXPORT_URL, params=params, timeout=60)
-            if resp.status_code != 429 or wait is None:
-                break
-            print(f"export: Google is throttling exports (HTTP 429) – waiting {wait}s, then "
-                  f"retrying", file=sys.stderr)
-            time.sleep(wait)
-        if resp.status_code == 429:
-            raise ToolError(f"export: Google still throttled exports after {sum(EXPORT_WAITS)}s "
-                            f"of waiting (HTTP 429). It lifted within about 15 seconds of a "
-                            f"pause when measured, so leave a few seconds between exports")
-        kind = resp.headers.get("content-type", "")
-        if resp.status_code != 200 or not kind.startswith("application/pdf"):
-            raise ToolError(f"export: the download answered HTTP {resp.status_code} with "
-                            f"{kind or 'no content type'}, not a PDF")
-        return resp.content
+        if rev is not None:
+            params["revision"] = rev
+        return gexport.download(EXPORT_URL, params, missing=(
+            f"export: no version {rev} in this file's history – `versions` lists the ids"
+            if rev is not None else None))
 
 
 def create(title, service=None, dry=False):
@@ -1699,8 +1621,9 @@ def dispatch():
         raise ToolError("--a1 applies to `cells`")
     if values["fields"] is not None and cmd != "cells":
         raise ToolError("--fields= applies to `cells`")
-    if values["rev"] is not None and cmd != "name-version":
-        raise ToolError("--rev= applies to `name-version` – `versions` lists the revision ids")
+    if values["rev"] is not None and cmd not in ("name-version", "export"):
+        raise ToolError("--rev= applies to `name-version` and `export` – `versions` lists the "
+                        "revision ids")
     if "--duplicates" in flags:
         if cmd != "objects":
             raise ToolError("--duplicates applies to `objects`, which is what finds them")
@@ -1918,25 +1841,10 @@ def dispatch():
 
     elif cmd == "export":
         target, path = args[0], args[1]
-        kind = os.path.splitext(path)[1].lower()
-        if kind not in (".pdf", ".png"):
-            raise ToolError(f"export: {path} should end in .pdf or .png, which picks the format")
-        if kind == ".png":
-            require_quick_look()
-        data = sheet.export(target, fit="page" if kind == ".png" else "width")
-        pages = pdf_pages(data)
-        try:
-            if kind == ".png":
-                write_whole(path, lambda part: png_from_pdf(data, part))
-            else:
-                write_whole(path, lambda part: write_bytes(part, data))
-        except OSError as err:
-            raise ToolError(f"export: cannot write {path} – {err.strerror or err}")
-        count = f", {pages} page(s)" if kind == ".pdf" and pages else ""
-        print(f"exported {target!r} to {path}{count}, {human_size(os.path.getsize(path))}")
-        if kind == ".png" and pages > 1:
-            print(f"only the first of {pages} pages is in the PNG – a .pdf holds them all",
-                  file=sys.stderr)
+        kind = gexport.kind_of(path)
+        data = sheet.export(target, fit="page" if kind == ".png" else "width", rev=values["rev"])
+        gexport.save(repr(target) + (f" as of version {values['rev']}" if values["rev"] else ""),
+                     path, data)
 
     elif cmd in gcomments.COMMANDS:
         gcomments.run_command(cmd, sheet, args, flags, comment_lines)

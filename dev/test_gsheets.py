@@ -25,6 +25,7 @@ from googleapiclient.errors import HttpError  # noqa: E402
 import gauth  # noqa: E402
 import httplib2  # noqa: E402
 import gcomments  # noqa: E402
+import gexport  # noqa: E402
 import gsheets  # noqa: E402
 import gversions  # noqa: E402
 
@@ -1371,20 +1372,40 @@ class Downloads:
 def downloads(*answers, ql=None):
     """The download seam swapped for a fake, the 429 waits zeroed, Quick Look at `ql`."""
     fake = Downloads(*(answers or (Download(),)))
-    real = (gversions.oauth_session, gsheets.EXPORT_WAITS, gsheets.QLMANAGE)
+    real = (gversions.oauth_session, gexport.EXPORT_WAITS, gexport.QLMANAGE)
     gversions.oauth_session = lambda: fake
-    gsheets.EXPORT_WAITS = (0, 0, 0)
+    gexport.EXPORT_WAITS = (0, 0, 0)
     if ql is not None:
-        gsheets.QLMANAGE = ql
+        gexport.QLMANAGE = ql
     try:
         yield fake
     finally:
-        gversions.oauth_session, gsheets.EXPORT_WAITS, gsheets.QLMANAGE = real
+        gversions.oauth_session, gexport.EXPORT_WAITS, gexport.QLMANAGE = real
 
 
 def picked(p):
     """The download parameters that differ between exports, for a check's detail."""
     return {k: p[k] for k in ("gid", "range", "fitw", "scale", "gridlines") if k in (p or {})}
+
+
+with downloads() as dl:
+    out, _ = run(["gsheets", "export", "--rev=368", "ID", "Tab1", os.path.join(SCRATCH, "old.pdf")],
+                 sheets=Tabs())
+check("export --rev asks for that version, the tab looked up as it is now",
+      dl.gets and dl.gets[0][1].get("revision") == "368" and dl.gets[0][1].get("gid") == 7
+      and "as of version 368" in out, out.strip() or str(LAST_EXIT))
+with downloads(Download(400, b"<html>", "text/html")) as dl:
+    run(["gsheets", "export", "--rev=999999", "ID", "Tab1", os.path.join(SCRATCH, "none.pdf")],
+        sheets=Tabs())
+check("a version that is not in the history is said so, not as a bare HTTP 400",
+      "no version 999999" in str(LAST_EXIT), str(LAST_EXIT)[:70])
+with downloads(Download(400, b"<html>", "text/html")) as dl:
+    run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "none.pdf")], sheets=Tabs())
+check("while a 400 without --rev stays the plain answer", "HTTP 400" in str(LAST_EXIT),
+      str(LAST_EXIT)[:70])
+run(["gsheets", "get", "--rev=3", "ID", "A1"])
+check("--rev is refused off the two commands it serves",
+      "applies to `name-version` and `export`" in str(LAST_EXIT), str(LAST_EXIT)[:60])
 
 
 out_pdf = os.path.join(SCRATCH, "tab.pdf")
@@ -1462,7 +1483,7 @@ check("export reports a path it cannot write as one line, not a traceback",
       str(LAST_EXIT).startswith("export: cannot write"), str(LAST_EXIT)[:90])
 
 # A write that fails partway – a full disk – must leave an earlier export whole.
-write_bytes = gsheets.write_bytes
+write_bytes = gexport.write_bytes
 
 
 def half_then_full(path, data):
@@ -1472,12 +1493,12 @@ def half_then_full(path, data):
 
 with open(out_pdf, "wb") as f:
     f.write(b"earlier export")
-gsheets.write_bytes = half_then_full
+gexport.write_bytes = half_then_full
 try:
     with downloads() as dl:
         run(["gsheets", "export", "ID", "Tab1", out_pdf], sheets=Tabs())
 finally:
-    gsheets.write_bytes = write_bytes
+    gexport.write_bytes = write_bytes
 with open(out_pdf, "rb") as f:
     kept = f.read()
 check("a write that fails partway leaves the earlier file whole and no part file behind",
@@ -1498,7 +1519,7 @@ with open(ql_log) as f:
     ql_args = f.read().split()
 check("export renders a PNG fitted to one page, through Quick Look at the set width",
       os.path.exists(out_png) and got.get("scale") == "4" and "fitw" not in got
-      and ql_args[:3] == ["-t", "-s", str(gsheets.PNG_WIDTH)], f"{picked(got)} {ql_args[:3]}")
+      and ql_args[:3] == ["-t", "-s", str(gexport.PNG_WIDTH)], f"{picked(got)} {ql_args[:3]}")
 check("export says when a PNG kept only the first of several pages",
       "first of 2 pages" in err, err.strip())
 
@@ -1517,26 +1538,26 @@ with downloads(ql=silent_ql) as dl:
 check("export notices when Quick Look exits cleanly yet renders nothing",
       "rendered no PNG" in str(LAST_EXIT), str(LAST_EXIT)[:90])
 
-real_run = gsheets.subprocess.run
+real_run = gexport.subprocess.run
 
 
 def hung(*a, **k):
-    raise gsheets.subprocess.TimeoutExpired(a[0], k.get("timeout"))
+    raise gexport.subprocess.TimeoutExpired(a[0], k.get("timeout"))
 
 
-gsheets.subprocess.run = hung
+gexport.subprocess.run = hung
 try:
     with downloads(ql=fake_ql) as dl:
         run(["gsheets", "export", "ID", "Tab1", os.path.join(SCRATCH, "hung.png")], sheets=Tabs())
 finally:
-    gsheets.subprocess.run = real_run
+    gexport.subprocess.run = real_run
 check("a Quick Look that hangs ends in one line pointing to a PDF, and leaves no file",
       "did not finish rendering" in str(LAST_EXIT) and ".pdf" in str(LAST_EXIT)
       and not os.path.exists(os.path.join(SCRATCH, "hung.png"))
       and not os.path.exists(os.path.join(SCRATCH, "hung.png.part")), str(LAST_EXIT)[:90])
 
 check("pdf_pages counts page objects, not the page tree",
-      gsheets.pdf_pages(PDF) == 2 and gsheets.pdf_pages(b"<html>") == 0)
+      gexport.pdf_pages(PDF) == 2 and gexport.pdf_pages(b"<html>") == 0)
 
 print("\n=== what_if (fake API) ===")
 

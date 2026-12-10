@@ -425,6 +425,8 @@ measured on 2026-12-05 against the scratch sheet:
 | `gridlines=true` or `false` | the light grid shown or left out |
 | A hidden tab | HTTP 200 and a blank 993-byte PDF, with `range` too – a visible empty tab gives 1,206 bytes |
 | Downloads back to back | HTTP 429 after two to five, an HTML "too many requests" page from the redirect target on `googleusercontent.com`, lifting within about 15 s – one download every 5 s for 50 s, or every 10 s for 75 s, never drew it |
+| `revision=<id>`, an id `versions` prints (2026-12-10) | the tab as it was then – a marker cleared since came back – on a token narrowed to `spreadsheets` too |
+| `revision` naming no version | HTTP 400 and an HTML page |
 
 So `export` asks for A4 landscape with gridlines as the tab shows them, a PDF fitted to the width.
 It refuses a hidden tab up front, from the same read that finds the gid, and waits out a 429 – 5,
@@ -437,6 +439,22 @@ vectors, crisp at any size, in about 0.2 s. `sips` is the obvious first try and 
 rasterizes at 72 dpi and only enlarges that, so text at 2000 px is a blur. Since only the first page
 renders, a PNG asks for `scale=4`. Without Quick Look a PDF serves the same check – Claude's own
 file reading renders a PDF's pages as images alongside their text.
+
+`gdocs export` downloads a document the same way, from
+`https://docs.google.com/document/export?id=…&exportFormat=pdf`, in the document's own page setup.
+Drive's `exportLinks` name `…/feeds/download/documents/export/Export?…` instead, and
+`/document/d/<id>/export?format=pdf` answered with a PDF of the same size. Measured on 2026-12-10
+against the scratch document, a marker line in each of its two tabs:
+
+| Asked for | What came back |
+|---|---|
+| No `tab` | every tab, one after another – two tabs, two pages |
+| `tab=<id>` | that tab alone |
+| `tab` naming no tab | the first tab, HTTP 200 – so `export` checks the id first |
+| A token narrowed to `documents` | HTTP 401 and an HTML page – unlike a spreadsheet's export |
+| A token narrowed to `drive.readonly` | the PDF |
+
+The download, its waits, the page count and the PNG are one module both CLIs share, `gexport.py`.
 
 ## Apps Script projects
 
@@ -647,6 +665,7 @@ sheet.comment("Tab!B7", "Bitte prüfen")    # a thread of its own on one cell
 sheet.versions()                           # the version history, names included (OAuth, anywhere)
 sheet.name_version("Vor dem Umbau")        # name the current version (macOS + Chrome; "", rev= clears)
 sheet.export("Tab!A1:H40")                 # the PDF the editor would print, as bytes
+sheet.export("Tab", rev="368")             # as it was in a version `versions` lists
 
 doc = Document(url_or_id, tab="t.0")
 doc.append("Text")
@@ -655,6 +674,7 @@ doc.comment(19, 27, "Quelle?")             # a thread on [19, 27) of the tab
 Document(url_or_id, suggest=True).replace("alt", "neu")  # proposed, not made, as --suggest does
 doc.accept("suggest.abc")                  # settle an open suggestion – reject() and withdraw() too
 doc.versions()                             # the version history, names included (OAuth, anywhere)
+doc.export()                               # the selected tab's PDF – export_tab() adds its title
 ```
 
 Importing is not enough on its own: the interpreter running your script has to be

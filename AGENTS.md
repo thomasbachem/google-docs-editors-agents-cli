@@ -18,6 +18,7 @@ and worth reading before you add a flag.
 | `gauth.py` | shared token handling, flag parsing, retries, error formatting, the IPv6/IPv4 race |
 | `gcomments.py` | the comment threads both share – each CLI places them by their anchors, on a cell or an index range |
 | `gversions.py` | the version history both share – the tiles read over OAuth, the naming over Chrome's session |
+| `gexport.py` | exporting as the editor prints, which both share – the download and its waits, the page count, the PNG through Quick Look |
 | `gscripts.py` | Apps Script projects bound to a spreadsheet – an opt-in scope, the project's id recorded on the sheet as developer metadata |
 | `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |

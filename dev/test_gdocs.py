@@ -1020,5 +1020,66 @@ for argv, why in ((["gdocs", "comments", "--tab=t.1", "ID"], "--tab= does not ap
     check(f"{' '.join(argv[1:3])} is refused: {why}",
           isinstance(LAST_EXIT, str) and why in LAST_EXIT, str(LAST_EXIT)[:60])
 
+print("\n=== export (fake download) ===")
+import gexport  # noqa: E402
+import gversions  # noqa: E402
+
+PDF = b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >>\n2 0 obj << /Type /Page >>\n%%EOF"
+
+
+class Answer:
+    def __init__(self, status=200, body=PDF, kind="application/pdf"):
+        self.status_code, self.content, self.headers = status, body, {"content-type": kind}
+
+
+class Session:
+    def __init__(self):
+        self.gets = []
+
+    def get(self, url, params=None, timeout=None):
+        self.gets.append((url, params))
+        return Answer()
+
+
+DRIVE_RO = "https://www.googleapis.com/auth/drive.readonly"
+session = Session()
+real_session, gversions.oauth_session = gversions.oauth_session, lambda: session
+use_token(scopes=[gauth.DOCS_SCOPE, DRIVE_RO])
+out_pdf = os.path.join(SCRATCH, "doc.pdf")
+out, _ = run(["gdocs", "export", "DOC", out_pdf])
+check("export downloads the first tab by its id and names its page count",
+      session.gets and session.gets[-1][1] == {"id": "DOC", "exportFormat": "pdf", "tab": "t.0"}
+      and "tab 'Erste'" in out and "1 page(s)" in out and open(out_pdf, "rb").read() == PDF,
+      out.strip() or str(LAST_EXIT))
+out, _ = run(["gdocs", "export", "--tab=t.1", "DOC", out_pdf])
+check("--tab exports that tab, a child tab included", session.gets[-1][1].get("tab") == "t.1"
+      and "tab 'Kind'" in out, out.strip() or str(LAST_EXIT))
+before = len(session.gets)
+run(["gdocs", "export", "--tab=t.nope", "DOC", out_pdf])
+check("a tab id naming no tab is refused before the download, which would export the first tab",
+      "no tab 't.nope'" in str(LAST_EXIT) and len(session.gets) == before, str(LAST_EXIT)[:70])
+run(["gdocs", "export", "DOC", os.path.join(SCRATCH, "doc.txt")])
+check("a file that is neither .pdf nor .png is refused before the download",
+      ".pdf or .png" in str(LAST_EXIT) and len(session.gets) == before, str(LAST_EXIT)[:60])
+use_token(scopes=[gauth.DOCS_SCOPE])
+run(["gdocs", "export", "DOC", out_pdf])
+check("a token without a Drive scope is told how to get one – Google answers it 401",
+      "carries no Drive scope" in str(LAST_EXIT) and len(session.gets) == before,
+      str(LAST_EXIT)[:70])
+use_token(scopes=[gauth.DOCS_SCOPE, "https://www.googleapis.com/auth/drive"])
+run(["gdocs", "export", "DOC", out_pdf])
+check("the full Drive scope serves as well as the read-only one", LAST_EXIT is None,
+      str(LAST_EXIT)[:60])
+run(["gdocs", "export", "--rev=3", "DOC", out_pdf])
+check("--rev is refused, unmeasured for a document", "gsheets export" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+check("Document.export gives the bytes, as Client.export does – export_tab adds the title",
+      gdocs.Document("DOC", service=Docs(TAB_DOC)).export() == PDF
+      and gdocs.Document("DOC", service=Docs(TAB_DOC)).export_tab() == ("Erste", PDF))
+check("both CLIs share one export module, so a fix to the download reaches both",
+      gdocs.gexport is gexport and gexport.pdf_pages(PDF) == 1)
+gversions.oauth_session = real_session
+use_token()
+
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

@@ -28,6 +28,8 @@ Usage:
   gdocs versions <doc>                        # list version history, names included (--json too)
   gdocs name-version <doc> <label>            # name the current version (--rev=<id> an
                                               #   older one, and with "" clears it) – macOS only
+  gdocs export  <doc> <file>                  # a tab as the editor downloads it, with its
+                                              #   page count: .pdf, or .png on macOS – below
 
 Without a subprocess – every command is a `Document` method:
 
@@ -142,6 +144,16 @@ reaches past the token. Caps: 40 named versions a document, 15 a spreadsheet –
 each naming prints the count in use, and spending the last one warns. A long
 history comes back in part, measured, and `versions` says from which revision.
 
+Exporting – what a tab LOOKS like, for checking a layout by eye or that a one-pager
+still fits one page: `export` writes the tab as the editor downloads it, in the
+document's own page setup, and prints its page count. A .pdf holds every page and
+Claude reads it directly; a .png is the first page alone, through macOS's Quick
+Look. One tab at a time – the first, or the one --tab names – where the editor's
+own download holds them all, one after another. Measured: an id that names no
+tab is exported as the first tab without an error, so `export` checks it first,
+and the documents scope alone is refused with HTTP 401 – the token's Drive scope,
+read-only as it is, is what lets the download through.
+
 There is no Markdown or HTML import: text goes in plain and structure is
 applied afterwards with `style`/`format`. A converting Drive upload could do it
 in one step and is not built. The shared token reads Drive, read-only, for file
@@ -155,14 +167,22 @@ from itertools import groupby
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gexport
 import gversions
 from gauth import (DOCS_SCOPE, DryRun, RetryingRequest, ToolError, account, as_int,
                    credentials, http_error_message, load_json, network_failure, project,
-                   require_scope, send, split_flags)
+                   require_scope, send, split_flags, token_data)
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 DOC_URL = "https://docs.google.com/document/d/{}/edit"
+
+# What `export` downloads: the editor's own PDF of one tab, in the document's page setup. A
+# Drive scope is needed – the documents scope alone draws HTTP 401, drive.readonly is enough
+# (measured 2026-12-10).
+EXPORT_URL = "https://docs.google.com/document/export"
+DRIVE_SCOPES = ("https://www.googleapis.com/auth/drive.readonly",
+                "https://www.googleapis.com/auth/drive")
 
 # An element holding one index and no text – an inline image, a footnote mark, a page
 # break – as the one character it occupies, in the text a comment is shown on.
@@ -713,6 +733,25 @@ class Document(gcomments.Threads):
         """The version history, names included – one read over OAuth, any platform."""
         return gversions.listing(gversions.oauth_session(), gversions.DOCS, self.id)
 
+    def export(self):
+        """The selected tab as the PDF the editor would download – the bytes, as
+        `Client.export()` gives a spreadsheet's. export_tab() adds the tab's title.
+        """
+        return self.export_tab()[1]
+
+    def export_tab(self):
+        """(the selected tab's title, its PDF).
+
+        The tab is checked here first: Google exports an id that names no tab as the first
+        tab, without an error (measured). One read, one download – which waits out an
+        HTTP 429 and says so on stderr.
+        """
+        if not set(DRIVE_SCOPES) & set(token_data().get("scopes") or []):
+            require_scope(DRIVE_SCOPES[0], "Drive")
+        tab_id, title, _ = pick_tab(self.raw(), self.tab)
+        return title, gexport.download(EXPORT_URL, {"id": self.id, "exportFormat": "pdf",
+                                                    "tab": tab_id})
+
     def name_version(self, label, rev=None):
         """Name the current version (or `rev`), or clear the name `rev` names with "".
 
@@ -763,6 +802,9 @@ def dispatch():
     if tab and cmd in SETTLE_COMMANDS:
         raise ToolError(f"--tab= does not apply to `{cmd}` – a suggestion's id is the whole "
                         f"document's, whichever tab its text is in")
+    if values["rev"] is not None and cmd == "export":
+        raise ToolError("--rev= applies to `name-version` – exporting an older version is "
+                        "measured for `gsheets export` alone")
     if tab and cmd in ("versions", "name-version"):
         raise ToolError(f"--tab= does not apply to `{cmd}` – a version is of the whole document")
     if values["rev"] is not None and cmd != "name-version":
@@ -792,7 +834,7 @@ def dispatch():
 
     args = argv[3:]
     needed = {"append": 1, "insert": 2, "replace": 2, "delete": 2,
-              "style": 3, "format": 3, "batch": 1, "comment": 3, "name-version": 1,
+              "style": 3, "format": 3, "batch": 1, "comment": 3, "name-version": 1, "export": 1,
               **dict.fromkeys(SETTLE_COMMANDS, 1), **gcomments.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <doc>, got "
@@ -893,6 +935,11 @@ def dispatch():
 
     elif cmd == "versions":
         gversions.print_versions(doc.versions(), "--json" in flags)
+
+    elif cmd == "export":
+        gexport.kind_of(args[0])
+        title, data = doc.export_tab()
+        gexport.save(f"tab {title!r}", args[0], data)
 
     elif cmd == "name-version":
         line, warning = gversions.outcome(
