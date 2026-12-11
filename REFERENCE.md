@@ -574,6 +574,22 @@ shows the field.
 Reading `effectiveFormat` also answers questions `userEnteredFormat` cannot: after a `reset`,
 `effectiveFormat.verticalAlignment` reports `BOTTOM` while `userEnteredFormat` is simply absent.
 
+## Several ranges in one read: which block is which
+
+Measured on 2026-12-11 against the scratch sheet, with a second tab added for it:
+
+| Sent | What came back |
+|---|---|
+| `values.batchGet` with several ranges | `valueRanges` in the order given |
+| `spreadsheets.get` with several `ranges` and `includeGridData` | `sheets[]` holding only the tabs a range is on, in the spreadsheet's tab order, and each tab's `data[]` its ranges in the order given. So `Zweiter!A1`, `Tabellenblatt1!B2` came back with `Tabellenblatt1`'s block first. A range given twice comes back twice |
+| A range naming no tab – `B2`, `C:C`, `R2C2` | cells on the first tab **shown**: with the first tab hidden, `values.get`, `values.update` and `spreadsheets.get` all took the second |
+| `B2` beside a tab named `B2` | still the cell – `'B2'` is the tab |
+| A named range's name, beside a tab of the same name | the named range |
+| `zweiter!A1`, `probe` – a tab's and a named range's name in another case | `Zweiter`'s A1 and the named range `Probe`: names match whatever their case. A tab cannot be added as `tabellenblatt1` beside `Tabellenblatt1`, nor `TÄB` beside `Täb` |
+
+`cells` puts its blocks back in the order given. A raw `api().get(ranges=…)` has to match its
+blocks up itself – by tab, then by order within the tab.
+
 ## Formatting traps, measured
 
 Each found by a session restyling a real model, then measured again on 2026-12-10 against the
@@ -684,6 +700,7 @@ sheet.reset("Tab", "Andere")               # formatting a value overwrite leaves
 sheet.clear("Tab!A1:Z100", "Andere!A1:D9") # values only, one call for both
 sheet.cells("Tab!A1:C9", fields="sheets.data.rowData.values(effectiveValue)")
 sheet.cells("Tab!A1:C9", fields="note", a1=True)   # {"Tab!B7": {"note": …}}, empty cells left out
+sheet.cells("Tab!B7", "Andere!C2", fields="note")  # a block per range, in the order given
 sheet.rows("Tab!A1:C9", render="FORMULA")  # formulas as typed – "UNFORMATTED_VALUE" for raw numbers
 with sheet.what_if({"Tab!D75": 0}):        # a trial input, put back exactly afterwards
     sheet.rows("Tab!D121:D123")            # reads the sheet recalculated, no pause needed

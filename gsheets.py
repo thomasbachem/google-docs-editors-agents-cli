@@ -78,6 +78,8 @@ It raises ToolError on a refusal instead of exiting, so a guard cannot take its
 caller down. `create()` is a module function, since it has no sheet yet.
 `api()` hands out the API's `spreadsheets()` collection, already retrying – so
 `api().get(spreadsheetId=…)` and `api().values()`, never `api().spreadsheets()`.
+Its `get` with several `ranges` answers tab by tab, not in the order given –
+`sheet.cells(…)` puts the blocks back in that order.
 
 Trying an input and reading what it changes – a what-if on a model – is a `with`
 block, which puts back EXACTLY what each cell held on the way out, an exception
@@ -227,7 +229,7 @@ a quota that counts calls, not requests:
   • `get`, `json` and `cells` take any number of ranges. With a single range
     they print exactly what they always did. With several, `json` prints the
     API's valueRanges array and `cells` prints one block per range, each tagged
-    with its tab and start row/column.
+    with its tab and start row/column – both in the order the ranges were given.
   • `update-many` writes every range in ONE request, taking either
     '[{"range":"Tab!A1","values":[[1]]}, …]' or '{"Tab!A1": [[1]], …}'.
     The locale check covers all of it.
@@ -431,6 +433,10 @@ CELL_FIELDS = (
 ADDRESS_FIELDS = "sheets.properties.title,sheets.data(startRow,startColumn)"
 MULTI_CELL_FIELDS = f"{CELL_FIELDS.rstrip()},{ADDRESS_FIELDS}"
 
+# What tells which tab each of several ranges is on, so their blocks can be put
+# back in the order given. See in_given_order().
+LINEUP_FIELDS = "sheets.properties(sheetId,hidden),namedRanges(name,range.sheetId)"
+
 # A --fields mask reaches spreadsheets.get, which is rooted at the Spreadsheet,
 # while the command is called `cells` – so `--fields=hyperlink` is the obvious
 # reading and used to fail with a bare "HTTP 400: invalid argument". Anything not
@@ -579,9 +585,7 @@ def a1_cells(a1_range, shown=None):
     grid holds. `shown` is what the refusal quotes, when the caller cut the range.
     """
     tab, sep, cells = a1_range.rpartition("!")
-    tab = tab.strip()
-    if sep and tab.startswith("'") and tab.endswith("'") and len(tab) > 1:
-        tab = tab[1:-1].replace("''", "'")
+    tab = unquoted(tab)
     found = re.fullmatch(r"\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?", cells.strip())
     if not found or int(found.group(2)) < 1 or (found.group(4) and int(found.group(4)) < 1):
         raise ToolError(f"cannot read a cell range from {shown or a1_range!r} – expected e.g. "
@@ -602,6 +606,91 @@ def cells(g):
     """Every cell of a GridRange as (sheetId, row, column) – the keys what_if reads into."""
     return [(g["sheetId"], r, c) for r in range(g["startRowIndex"], g["endRowIndex"])
             for c in range(g["startColumnIndex"], g["endColumnIndex"])]
+
+
+def unquoted(tab):
+    """A tab name as an A1 reference quotes it, unquoted – "'Kai''s Plan'" -> "Kai's Plan"."""
+    tab = tab.strip()
+    if tab.startswith("'") and tab.endswith("'") and len(tab) > 1:
+        return tab[1:-1].replace("''", "'")
+    return tab
+
+
+def first_shown(tabs):
+    """The tab a range naming none lands on: the first one not hidden, measured.
+
+    The API reads and writes it there alike, so "B2" on a spreadsheet whose
+    first tab is hidden is the second tab's B2. `tabs` are tab properties in
+    the spreadsheet's order, `hidden` among them.
+    """
+    return next((t for t in tabs if not t.get("hidden")), tabs[0])
+
+
+def names_cells(text):
+    """Whether a range naming no tab reads as cells rather than as a name.
+
+    "B2", "C:C", "2:3", "A2:B" and "R2C2" do. The API takes such a range as
+    cells even where a tab carries that very name, measured: with a tab named
+    B2, "B2" is a cell on the first tab shown and "'B2'" the tab.
+    """
+    side = r"\$?[A-Za-z]*\$?\d*"
+    return bool(re.fullmatch(r"\$?[A-Za-z]+\$?\d+|[Rr]\d+[Cc]\d+", text)
+                or (re.fullmatch(f"{side}:{side}", text) and all(text.split(":"))))
+
+
+def range_tab(rng, tabs, named):
+    """The name of the tab a range lands on, read as the API reads it.
+
+    `tabs` are the tab properties of a reply, in the spreadsheet's order, and
+    `named` maps each named range, casefolded, to its tab's title. A range
+    naming no tab is a named range first, which beats a tab of the same name,
+    then the whole of a tab, unless it reads as cells, and else lands on the
+    first tab shown – all measured. Names match whatever their case, as in the
+    API, so the name returned may differ from the title in case alone.
+    """
+    text = rng.strip()
+    if re.fullmatch(r"'(?:[^']|'')*'", text):    # a whole tab, whose name may hold a "!"
+        return unquoted(text)
+    tab, sep, _ = text.rpartition("!")
+    if sep:
+        return unquoted(tab)
+    if text.casefold() in named:
+        return named[text.casefold()]
+    if not names_cells(text) and any(t.get("title", "").casefold() == text.casefold()
+                                     for t in tabs):
+        return text
+    return first_shown(tabs).get("title", "")
+
+
+def in_given_order(ranges, meta):
+    """A spreadsheets.get reply's blocks as (tab title, GridData), one per range, in order.
+
+    The API groups several ranges' blocks by tab, in the spreadsheet's tab
+    order, and keeps the order given only within a tab – measured. So a caller
+    unpacking them by position would take one tab's cells for another's, while
+    `values.batchGet` answers in the order given. Each range has a block of its
+    own, one given twice included, which is what lets them be matched back.
+    Tab names are unique whatever their case, measured, so matching them
+    casefolded cannot take one tab for another.
+    """
+    tabs = [sheet.get("properties", {}) for sheet in meta.get("sheets", [])]
+    titles = {t.get("sheetId", 0): t.get("title", "") for t in tabs}
+    named = {n.get("name", "").casefold(): titles.get(n.get("range", {}).get("sheetId", 0))
+             for n in meta.get("namedRanges", [])}
+    waiting = {t.get("title", "").casefold(): (t.get("title", ""), list(sheet.get("data", [])))
+               for t, sheet in zip(tabs, meta.get("sheets", []))}
+    out = []
+    for rng in ranges:
+        tab = range_tab(rng, tabs, named) if tabs else None
+        title, blocks = waiting.get((tab or "").casefold(), ("", []))
+        if not blocks:
+            break
+        out.append((title, blocks.pop(0)))
+    if len(out) < len(ranges) or any(blocks for _, blocks in waiting.values()):
+        raise ToolError(f"cells: cannot tell which block of the reply answers which of "
+                        f"{', '.join(map(repr, ranges))} – name each range's tab, as "
+                        f"\"'Tab'!B7\", or key the cells by their address with --a1")
+    return out
 
 
 def grid_range(tabs, a1_range):
@@ -1086,35 +1175,40 @@ class Client(gcomments.Threads):
     def cells(self, *ranges, fields=None, a1=False):
         """CellData for any number of ranges – links, formats, notes, errors.
 
-        One range gives the rows flat; several give a block per range, tagged
-        with its tab and start, since two blocks on one tab are otherwise
+        One range gives the rows flat; several give a block per range, in the
+        order given, as read() does – the API itself answers tab by tab. Each is
+        tagged with its tab and start, since two blocks on one tab are otherwise
         indistinguishable. `a1` gives instead one entry per cell holding any of
         the fields asked for, keyed by its address – "Tab!B7" – empty ones left out.
         """
         if not ranges:
             raise ToolError("cells: needs at least one range – without one the whole "
                             "grid comes back")
+        several = len(ranges) > 1 and not a1
         mask = (root_cell_mask(fields) if fields else
                 (CELL_FIELDS if len(ranges) == 1 and not a1 else MULTI_CELL_FIELDS))
-        if a1 and fields and mask == fields.strip():
+        if (a1 or several) and fields and mask == fields.strip():
             mask += f",{ADDRESS_FIELDS}"     # a mask of the caller's own, rooted already
+        if several:
+            mask += f",{LINEUP_FIELDS}"
         meta = self.service.get(spreadsheetId=self.id, ranges=list(ranges),
                                 includeGridData=True, fields=mask).execute()
+        blocks = (in_given_order(ranges, meta) if several else
+                  [(sheet.get("properties", {}).get("title", ""), block)
+                   for sheet in meta.get("sheets", []) for block in sheet.get("data", [])])
         out, addressed = [], {}
-        for sheet in meta.get("sheets", []):
-            title = sheet.get("properties", {}).get("title", "")
-            for block in sheet.get("data", []):
-                grid = [row.get("values", []) for row in block.get("rowData", [])]
-                if a1:
-                    r0, c0 = block.get("startRow", 0), block.get("startColumn", 0)
-                    addressed.update(
-                        (f"{quoted_tab(title)}!{col_name(c0 + j)}{r0 + i + 1}", cell)
-                        for i, row in enumerate(grid) for j, cell in enumerate(row) if cell)
-                elif len(ranges) == 1:
-                    out.extend(grid)
-                else:
-                    out.append({"tab": title, "startRow": block.get("startRow", 0),
-                                "startColumn": block.get("startColumn", 0), "rows": grid})
+        for title, block in blocks:
+            grid = [row.get("values", []) for row in block.get("rowData", [])]
+            if a1:
+                r0, c0 = block.get("startRow", 0), block.get("startColumn", 0)
+                addressed.update(
+                    (f"{quoted_tab(title)}!{col_name(c0 + j)}{r0 + i + 1}", cell)
+                    for i, row in enumerate(grid) for j, cell in enumerate(row) if cell)
+            elif several:
+                out.append({"tab": title, "startRow": block.get("startRow", 0),
+                            "startColumn": block.get("startColumn", 0), "rows": grid})
+            else:
+                out.extend(grid)
         return addressed if a1 else out
 
     def objects(self, *tabs, whole=False):

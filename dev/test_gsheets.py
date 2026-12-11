@@ -477,14 +477,95 @@ check("update-many accepts the object form",
 _, err = run(["gsheets", "update-many", "ID", '[{"range":"A!A1","values":[["0.125"]]}]'])
 check("update-many is locale-checked too", "WARNING" in err and "0.125" in err)
 
-# cells across several ranges must stay attributable
-out, _ = run(["gsheets", "cells", "ID", "A!A1:B2", "B!C1:D2"])
-data = json.loads(out)
-check("cells tags each block with tab and start",
-      isinstance(data[0], dict) and data[0]["tab"] == "Tab1" and data[1]["startRow"] == 10,
-      str(data)[:70])
-check("cells asks for identifying fields when multi-range",
-      "sheets.properties.title" in calls[-1][1]["fields"])
+# `cells` across several ranges must stay attributable, and in the order given
+
+
+def block(row, col, value):
+    return {"startRow": row, "startColumn": col,
+            "rowData": [{"values": [{"formattedValue": value}]}]}
+
+
+class TabOrder(Sheets):
+    """Replies shaped as the API's were on 2026-12-11: per tab in tab order, then as given.
+
+    `Zweiter` comes first and is hidden, `Probe` is a named range on it, and a
+    tab is named `B2`.
+    """
+    REPLIES = {
+        ("Tab1!B2", "Zweiter!A1", "Tab1!A1"): [
+            ("Zweiter", 5, [block(0, 0, "Z-A1")]),
+            ("Tab1", 0, [block(1, 1, "T-B2"), block(0, 0, "T-A1")])],
+        ("Zweiter!B2", "Tab1!A1", "Zweiter!B2"): [
+            ("Zweiter", 5, [block(1, 1, "Z-B2"), block(1, 1, "Z-B2")]),
+            ("Tab1", 0, [block(0, 0, "T-A1")])],
+        ("Probe", "B2", "Zweiter!A1", "'B2'"): [
+            ("Zweiter", 5, [block(2, 2, "Z-C3"), block(0, 0, "Z-A1")]),
+            ("Tab1", 0, [block(1, 1, "T-B2")]),
+            ("B2", 9, [block(0, 0, "B2-A1")])],
+        ("zweiter!A1", "PROBE", "tab1!B2"): [
+            ("Zweiter", 5, [block(0, 0, "Z-A1"), block(2, 2, "Z-C3")]),
+            ("Tab1", 0, [block(1, 1, "T-B2")])],
+        ("'Mit ! drin'", "Tab1!A1"): [
+            ("Tab1", 0, [block(0, 0, "T-A1")]),
+            ("Mit ! drin", 4, [block(0, 0, "M-A1")])],
+        ("Zweiter!A1", "Tab1!A1", "Tab1!B2"): [      # one block short of the ranges given
+            ("Zweiter", 5, [block(0, 0, "Z-A1")]),
+            ("Tab1", 0, [block(0, 0, "T-A1")])],
+        ("Zweiter!A1", "Tab1!A1"): [                 # one block beyond them
+            ("Zweiter", 5, [block(0, 0, "Z-A1"), block(1, 1, "Z-B2")]),
+            ("Tab1", 0, [block(0, 0, "T-A1")])],
+    }
+
+    def get(self, **kw):
+        calls.append(("get", kw))
+        sheets = [{"properties": {"title": title, "sheetId": sid, **({"hidden": True}
+                                  if title == "Zweiter" else {})}, "data": data}
+                  for title, sid, data in self.REPLIES[tuple(kw["ranges"])]]
+        return Exec({"sheets": sheets, "namedRanges": [{"name": "Probe", "range": {"sheetId": 5}}]})
+
+
+def lined_up(*ranges):
+    out, _ = run(["gsheets", "cells", "ID", *ranges], sheets=TabOrder())
+    return [(b["tab"], b["rows"][0][0]["formattedValue"]) for b in json.loads(out)] if out else None
+
+
+check("cells answers in the order the ranges were given, where the API answers tab by tab",
+      lined_up("Tab1!B2", "Zweiter!A1", "Tab1!A1")
+      == [("Tab1", "T-B2"), ("Zweiter", "Z-A1"), ("Tab1", "T-A1")])
+check("and asks for what tells each range's tab",
+      gsheets.LINEUP_FIELDS in calls[-1][1]["fields"]
+      and "sheets.properties.title" in calls[-1][1]["fields"], calls[-1][1]["fields"])
+check("a range given twice comes back twice, each in its place",
+      lined_up("Zweiter!B2", "Tab1!A1", "Zweiter!B2")
+      == [("Zweiter", "Z-B2"), ("Tab1", "T-A1"), ("Zweiter", "Z-B2")])
+check("a named range finds its own tab, a cell-like range the first tab shown past a hidden "
+      "one, and a quoted name the tab carrying it",
+      lined_up("Probe", "B2", "Zweiter!A1", "'B2'")
+      == [("Zweiter", "Z-C3"), ("Tab1", "T-B2"), ("Zweiter", "Z-A1"), ("B2", "B2-A1")])
+check("a tab or named range matches whatever its case, as in the API, and is tagged by its title",
+      lined_up("zweiter!A1", "PROBE", "tab1!B2")
+      == [("Zweiter", "Z-A1"), ("Zweiter", "Z-C3"), ("Tab1", "T-B2")])
+check("a quoted tab name holding a \"!\" is that whole tab",
+      lined_up("'Mit ! drin'", "Tab1!A1") == [("Mit ! drin", "M-A1"), ("Tab1", "T-A1")])
+check("a reply that cannot be lined up is refused rather than handed on out of order",
+      lined_up("Zweiter!A1", "Tab1!A1", "Tab1!B2") is None
+      and "cannot tell which block" in str(LAST_EXIT) and "--a1" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+check("and so is one holding a block no range accounts for",
+      lined_up("Zweiter!A1", "Tab1!A1") is None and "cannot tell which block" in str(LAST_EXIT),
+      str(LAST_EXIT)[:60])
+run(["gsheets", "cells", "--fields=sheets.data.rowData.values(note)", "ID", "Tab1!B2",
+     "Zweiter!A1", "Tab1!A1"], sheets=TabOrder())
+check("a mask rooted by the caller keeps the tags and the lining up with several ranges",
+      calls[-1][1]["fields"] == "sheets.data.rowData.values(note)"
+      f",{gsheets.ADDRESS_FIELDS},{gsheets.LINEUP_FIELDS}", calls[-1][1]["fields"])
+for bare, tab in (("B2", "Tab1"), ("C:C", "Tab1"), ("2:3", "Tab1"), ("A2:B", "Tab1"),
+                  ("R2C2", "Tab1"), ("Q1", "Tab1"), ("Plan", "Plan"), ("'Q1'", "Q1"),
+                  ("C", "Tab1")):
+    tabs = [{"title": "Zweiter", "hidden": True}, {"title": "Tab1"}, {"title": "Q1"},
+            {"title": "Plan"}]
+    check(f"{bare!r} lands on {tab}", gsheets.range_tab(bare, tabs, {}) == tab,
+          gsheets.range_tab(bare, tabs, {}))
 
 
 class Grid(Sheets):
