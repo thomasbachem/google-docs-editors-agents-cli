@@ -572,7 +572,8 @@ def grid_start(s, ref, a1):
     first = f"{tab}{sep}{cells.split(':')[0]}"
     a1_cells(first, shown=a1)   # a range that cannot be read costs no call
     tabs = [p["properties"] for p in
-            s.get(spreadsheetId=ref, fields="sheets.properties(sheetId,title)").execute()["sheets"]]
+            s.get(spreadsheetId=ref, fields="sheets.properties(sheetId,title,hidden)")
+            .execute()["sheets"]]
     found = grid_range(tabs, first)
     return found["sheetId"], found["startRowIndex"], found["startColumnIndex"]
 
@@ -694,13 +695,14 @@ def in_given_order(ranges, meta):
 
 
 def grid_range(tabs, a1_range):
-    """An A1 cell range as a GridRange, the tab resolved from `tabs` [{title, sheetId}].
+    """An A1 cell range as a GridRange, the tab resolved from `tabs` [{title, sheetId, hidden}].
 
-    No tab means the first one; see a1_cells() for what is read.
+    No tab means the first one shown, as the API reads it; see a1_cells() for
+    what is read.
     """
     tab, (r0, c0, r1, c1) = a1_cells(a1_range)
     if tab is None:
-        match = tabs[0]
+        match = first_shown(tabs)
     else:
         match = next((t for t in tabs if t["title"] == tab), None)
         if match is None:
@@ -1134,8 +1136,8 @@ class Client(gcomments.Threads):
 
     def _tabs_and_merges(self):
         """Every tab's properties, and its merges by sheetId – one read, for a merge check."""
-        sheets = self.service.get(spreadsheetId=self.id,
-                                  fields="sheets(properties(sheetId,title),merges)").execute()
+        sheets = self.service.get(
+            spreadsheetId=self.id, fields="sheets(properties(sheetId,title,hidden),merges)").execute()
         return ([t["properties"] for t in sheets["sheets"]],
                 {t["properties"]["sheetId"]: t.get("merges") or [] for t in sheets["sheets"]})
 
@@ -1382,10 +1384,10 @@ class Client(gcomments.Threads):
         """(tabs, every cell of `ranges` as {(sheetId, row, col): userEnteredValue or None}).
 
         One read. The tabs come with it where none are given – those the ranges are on,
-        in the spreadsheet's order, so a range naming no tab still finds the first.
+        in the spreadsheet's order, so a range naming no tab still finds the first shown.
         """
         meta = self.service.get(spreadsheetId=self.id, ranges=ranges, includeGridData=True,
-                                fields="sheets(properties(sheetId,title),data(startRow,"
+                                fields="sheets(properties(sheetId,title,hidden),data(startRow,"
                                        "startColumn,rowData.values.userEnteredValue))").execute()
         tabs = tabs or [sheet["properties"] for sheet in meta.get("sheets", [])]
         ids = {t["title"]: t["sheetId"] for t in tabs}

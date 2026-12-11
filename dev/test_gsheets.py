@@ -755,6 +755,8 @@ check("link touches only value and runs", req["fields"] == "userEnteredValue,tex
 run(["gsheets", "link", "ID", "A1", '[["Nur Text",""]]'])
 req = calls[-1][1]["body"]["requests"][0]["updateCells"]
 check("link with no URL clears the run", req["rows"][0]["values"][0]["textFormatRuns"] == [])
+check("and reads which tabs are hidden, which a range naming no tab depends on",
+      "hidden" in calls[0][1]["fields"], calls[0][1]["fields"])
 
 run(["gsheets", "link", "ID", "Tab1!A:A", '[["a", "b"]]'])
 check("link refuses a range it cannot read before reading the sheet, quoting it whole",
@@ -1339,6 +1341,8 @@ check("no tab means the first, and a backwards range is put the right way round"
                                             "startColumnIndex": 1, "endColumnIndex": 3})
 check("a quoted tab name with a doubled quote resolves",
       gsheets.grid_range(TABS, "'It''s'!$A$1")["sheetId"] == 9)
+check("no tab means the first one shown, as the API puts it – a hidden first tab passed over",
+      gsheets.grid_range([{**TABS[0], "hidden": True}, TABS[1]], "B2")["sheetId"] == 9)
 for bad, why in (("Tab1!A:A", "a whole column"), ("Tab1!A0", "row 0"),
                  ("Nope!A1", "an unknown tab"), ("Tab1!", "no cell at all")):
     kind, msg = direct(lambda bad=bad: gsheets.grid_range(TABS, bad))
@@ -1351,6 +1355,8 @@ check("note sets the note alone on the range, words joined",
                         "endColumnIndex": 2}, "cell": {"note": "Bitte prüfen"}, "fields": "note"},
       str(req))
 check("note says what it did", out.strip() == "note: set on 1 cell(s) in Tab2!B2", out.strip())
+check("and reads which tabs are hidden, which a range naming no tab depends on",
+      "hidden" in calls[0][1]["fields"], calls[0][1]["fields"])
 out, _ = run(["gsheets", "note", "ID", "Tab1!C4:D5", ""])
 req = calls[-1][1]["body"]["requests"][0]["repeatCell"]
 check("an empty note clears every cell of the range",
@@ -1796,6 +1802,8 @@ check("a read failing before the restore does not stop it putting everything bac
 names = [c[0] for c in calls]
 check("a trial reads once before its write – tabs and cells in one call, against a quota of calls",
       names[:names.index("values.batchUpdate")] == ["get"], str(names))
+check("and that read says which tabs are hidden, which a range naming no tab depends on",
+      "hidden" in calls[0][1]["fields"], calls[0][1]["fields"])
 
 sheet = Live(start)
 calls.clear()

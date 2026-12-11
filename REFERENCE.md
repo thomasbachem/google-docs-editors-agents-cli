@@ -587,8 +587,9 @@ Measured on 2026-12-11 against the scratch sheet, with a second tab added for it
 | A named range's name, beside a tab of the same name | the named range |
 | `zweiter!A1`, `probe` – a tab's and a named range's name in another case | `Zweiter`'s A1 and the named range `Probe`: names match whatever their case. A tab cannot be added as `tabellenblatt1` beside `Tabellenblatt1`, nor `TÄB` beside `Täb` |
 
-`cells` puts its blocks back in the order given. A raw `api().get(ranges=…)` has to match its
-blocks up itself – by tab, then by order within the tab.
+`cells` puts its blocks back in the order given, and `link`, `note`, `comment` and `what_if` place
+a range naming no tab where the API does. A raw `api().get(ranges=…)` has to match its blocks up
+itself – by tab, then by order within the tab.
 
 ## Formatting traps, measured
 
