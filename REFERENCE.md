@@ -581,6 +581,34 @@ back a formula, `'+49 221` `#ERROR!`, `'-5` the number -5, `'007` 7, `'1,5` 1.5,
 date and `'TRUE` a boolean. `cells --fields=userEnteredValue` tells `stringValue` from
 `formulaValue` and `numberValue`, and `what_if` restores through `userEnteredValue`, text as text.
 
+### A write that does not land
+
+A cell covered by a merge discards a value written to it, while `updatedCells` still counts it.
+Asked for with `includeValuesInResponse`, the reply carries the cells as they landed, and the
+covered ones come back empty, measured: a value written to E1 under the merge D1:F1 echoes nothing,
+`["a","b","c"]` written to D2:F2 echoes `[["a"]]`. `values.update` carries the echo in
+`updatedData`, `values.append` in `updates.updatedData` and `values.batchUpdate` in each of its
+`responses`, in the order of `data` and in the `majorDimension` sent.
+
+So `update`, `append` and `update-many` ask for the echo and warn on each cell sent a value that
+came back empty – a lone `"'"` aside, which is stored as nothing. They ask for it as `FORMULA`,
+the cells as typed, and that choice was measured too: an evaluated echo, `UNFORMATTED_VALUE`, makes
+the reply wait for the formulas written. Four heavy ones took 2.2 to 2.6s that way, against 0.3 to
+0.4s as typed or with no echo. As typed, a formula written to a covered cell is caught as well,
+where an evaluated `=A5` over an empty A5 echoes as empty as a dropped one. `0`, `false` and `" "`
+echo as sent, and a leading `null` – a cell left as it is – keeps the rest in place. The cost is
+the values once more in the reply, and no call.
+
+`link` writes through `updateCells`, which sends nothing back, so it reads the tab's merges in the
+read it makes for the tab ids and warns before writing. It judges each cell, since every pair is
+its own: links written down from D1 across the merge D1:D2 lost only D2's, measured, while the call
+reported 3 cells. A check passing any range that holds a merge's top-left, as `note`'s does, would
+have missed it – right for a note, which is one text over every cell.
+
+The echo cannot catch a formula that fails to parse. One that only refers to such a cell – `=D1+1`
+with D1 broken – echoes the identical `#ERROR! (Formula parse error.)`, so a check would flag
+correct formulas; the comma check above is the one for that. A `batch` is not checked at all.
+
 ## Reading formatting: which field answers which question
 
 `userEnteredFormat` is what is **stored**; `effectiveFormat` is what the sheet **shows**. They differ

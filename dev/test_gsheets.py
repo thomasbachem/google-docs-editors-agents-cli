@@ -287,6 +287,73 @@ check("warns on a leading '+' whatever the locale, without reading it",
 check("and not on '-' or '@', which stay text", "'-x'" not in err and "'@y'" not in err, repr(err))
 _, err = run(["gsheets", "update-many", "ID", '{"A1": [["+5"]]}'])
 check("update-many warns on a leading '+' too", "'+5'" in err, repr(err))
+_, err = run(["gsheets", "update", "ID", "A1", '[["x"]]'])
+check("a reply without the echo warns of nothing", "WARNING" not in err, repr(err))
+
+
+class Echo(Values):
+    """Answers each write with its cells as they landed – a merge covering E1, F1 and I1."""
+
+    def update(self, **kw):
+        calls.append(("values.update", kw))
+        return Exec({"updatedCells": 4, "updatedData": {
+            "range": "Tab1!D1:G1", "majorDimension": "ROWS", "values": [["a"]]}},
+            body=kw.get("body"))
+
+    def append(self, **kw):
+        calls.append(("values.append", kw))
+        return Exec({"updates": {"updatedCells": 2, "updatedData": {
+            "range": "'Tab 2'!H1:I1", "values": [["p"]]}}}, body=kw.get("body"))
+
+    def batchUpdate(self, **kw):
+        calls.append(("values.batchUpdate", kw))
+        return Exec({"totalUpdatedCells": 7, "responses": [
+            {"updatedData": {"range": "Tab1!A7:F7", "values": [["=A5", "", 0, False, "", "z"]]}},
+            {"updatedData": {"range": "Tab1!D1:E1", "majorDimension": "COLUMNS",
+                             "values": [["top"]]}}]}, body=kw.get("body"))
+
+
+class EchoSheets(Sheets):
+    def values(self):
+        return Echo()
+
+
+_, err = run(["gsheets", "update", "ID", "Tab1!D1", '[["a", "b", "c", "=x"]]'],
+             sheets=EchoSheets())
+check("a cell written that came back empty is named, the echo's trimmed tail included",
+      "('Tab1!E1', 'Tab1!F1'" in err, repr(err))
+check("a formula too, since the echo is as typed rather than evaluated",
+      "'Tab1!G1')" in err, repr(err))
+check("the write asks for its cells back as typed, which waits on no formula",
+      calls[-1][1].get("includeValuesInResponse") is True
+      and calls[-1][1].get("responseValueRenderOption") == "FORMULA", str(calls[-1][1]))
+out, _ = run(["gsheets", "update", "ID", "Tab1!D1", '[["a", "b"]]'], sheets=EchoSheets())
+check("and still reports the cells the API counted", "4 cells" in out, out.strip())
+
+_, err = run(["gsheets", "append", "ID", "H1", '[["p", "q"]]'], sheets=EchoSheets())
+check("append reads its echo under updates, the tab as the API names it",
+      "\"'Tab 2'!I1\"" in err, repr(err))
+
+_, err = run(["gsheets", "update-many", "ID",
+              '[{"range": "Tab1!A7", "values": [["=A5", "\'", 0, false, null, "z"]]}, '
+              '{"range": "Tab1!D1", "majorDimension": "COLUMNS", "values": [["top"], ["covered"]]}]'],
+             sheets=EchoSheets())
+check("update-many matches each reply to its range, a COLUMNS one turned",
+      "1 cell(s)" in err and "'Tab1!E1'" in err, repr(err))
+check("a lone apostrophe, a 0, a false and a cell left as it is by null are not flagged",
+      "7'" not in err, repr(err))
+check("update-many asks for the echo as typed, in its body",
+      calls[-1][1]["body"].get("includeValuesInResponse") is True
+      and calls[-1][1]["body"].get("responseValueRenderOption") == "FORMULA",
+      str(calls[-1][1]["body"]))
+# A first row left as it is echoes as an empty row, measured, so the rest stays in place.
+check("a leading null row keeps the cells below it in place",
+      gsheets.dropped_cells({"values": [[None], ["y"]]},
+                            {"range": "Tab1!A7:A8", "values": [[], ["y"]]}) == []
+      and gsheets.dropped_cells({"values": [[None], ["y"]]},
+                                {"range": "Tab1!A7:A8", "values": [[]]}) == ["Tab1!A8"])
+check("an echo range that names no cells is named whole, never failing a write that landed",
+      gsheets.dropped_cells({"values": [["x"]]}, {"range": "Tab1!A:A"}) == ["Tab1!A:A"])
 
 run(["gsheets", "delete-rows", "ID", "Tab1", "3", "4"])
 rng = calls[-1][1]["body"]["requests"][0]["deleteDimension"]["range"]
@@ -773,6 +840,34 @@ check("link refuses a range it cannot read before reading the sheet, quoting it 
 run(["gsheets", "link", "ID", "Tab1!A1", "[5]"])
 check("link refuses pairs that are not lists in one line, not a traceback",
       isinstance(LAST_EXIT, str) and LAST_EXIT.startswith("link: expected"), str(LAST_EXIT)[:50])
+
+
+class Merged(Sheets):
+    """Tab1 with D1:D2 merged down and F1:G1 across."""
+
+    def get(self, **kw):
+        calls.append(("get", kw))
+        return Exec({"sheets": [{"properties": {"title": "Tab1", "sheetId": 7}, "merges": [
+            {"sheetId": 7, "startRowIndex": 0, "endRowIndex": 2,
+             "startColumnIndex": 3, "endColumnIndex": 4},
+            {"sheetId": 7, "startRowIndex": 0, "endRowIndex": 1,
+             "startColumnIndex": 5, "endColumnIndex": 7}]}]})
+
+
+_, err = run(["gsheets", "link", "ID", "Tab1!D1",
+              '[["a", "https://example.com/1"], ["b", ""], ["c", "https://example.com/3"]]'],
+             sheets=Merged())
+check("link warns on each cell a merge covers, though its range holds the merge's top-left",
+      "1 cell(s)" in err and "'Tab1!D2'" in err, repr(err))
+check("and still writes, the merge read in the one call it makes for the tab",
+      [c[0] for c in calls] == ["get", "batchUpdate"], str([c[0] for c in calls]))
+_, err = run(["gsheets", "link", "ID", "Tab1!G1", '[["x", "https://example.com/x"]]'],
+             sheets=Merged())
+check("a merge across counts too", "'Tab1!G1'" in err, repr(err))
+_, err = run(["gsheets", "link", "ID", "Tab1!D1", '[["a", "https://example.com/1"], ["", ""]]'],
+             sheets=Merged())
+check("an empty pair on a covered cell loses nothing, so no warning", "WARNING" not in err,
+      repr(err))
 
 # two short dot-separated groups are a date to Sheets ("1.2.3" -> 01.02.2003),
 # so warning about them would be noise just like a full date

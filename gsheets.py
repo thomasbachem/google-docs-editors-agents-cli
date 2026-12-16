@@ -362,6 +362,10 @@ Three writes that fail without looking like failures:
   • A write to a cell COVERED BY A MERGE is discarded silently. The call still
     prints "1 cells" and the API still returns updatedCells: 1, yet nothing
     lands – only a merge's top-left cell is writable. Measured, not assumed.
+    `update`, `append` and `update-many` have the cells sent back as typed
+    with the reply, and warn on each one written that came back empty. The
+    reply grows by what was written; no call is added. `link` reads the merges
+    with the tab ids and warns on each cell it would write that one covers.
   • A write past the grid is refused ("Range … exceeds grid limits. Max rows:
     N"), never auto-expanded. Add rows with `batch` first.
   • The per-minute quota counts CALLS, not requests, over a sliding 60-second
@@ -573,20 +577,17 @@ def api():
                  requestBuilder=RetryingRequest).spreadsheets()
 
 
-def grid_start(s, ref, a1):
-    """Resolve the first cell of an A1 range to (sheetId, rowIndex, columnIndex).
+def first_cell(a1):
+    """The first cell of an A1 range, read without a call – "Tab!B2:B" gives "Tab!B2".
 
     updateCells takes a start coordinate rather than a range, so only the first
-    cell has to be parsed – "Tab!B2:B" is as good as "Tab!B2".
+    cell has to be parsed. A range that cannot be read is refused here, before
+    any call is spent on it.
     """
     tab, sep, cells = a1.rpartition("!")
     first = f"{tab}{sep}{cells.split(':')[0]}"
-    a1_cells(first, shown=a1)   # a range that cannot be read costs no call
-    tabs = [p["properties"] for p in
-            s.get(spreadsheetId=ref, fields="sheets.properties(sheetId,title,hidden)")
-            .execute()["sheets"]]
-    found = grid_range(tabs, first)
-    return found["sheetId"], found["startRowIndex"], found["startColumnIndex"]
+    a1_cells(first, shown=a1)
+    return first
 
 
 def a1_cells(a1_range, shown=None):
@@ -740,6 +741,20 @@ def missed_merges(rng, merges):
         if rows and cols and not top_left:
             missed.append(a1(m))
     return missed
+
+
+def covered_cells(cells, merges):
+    """The (row, column) cells that a merge covers without being its top-left cell.
+
+    What is written to one is discarded silently, cell by cell – measured, links
+    running down across the merge D1:D2 lost D2's while D1's and D3's landed. So
+    this judges each cell, where missed_merges() passes a range holding a merge's
+    top-left, which suits one note spread over every cell.
+    """
+    return [(r, c) for r, c in cells for m in merges
+            if m.get("startRowIndex", 0) <= r < m.get("endRowIndex", 0)
+            and m.get("startColumnIndex", 0) <= c < m.get("endColumnIndex", 0)
+            and (r, c) != (m.get("startRowIndex", 0), m.get("startColumnIndex", 0))]
 
 
 def col_name(n):
@@ -1031,6 +1046,62 @@ def warn_plus(values):
             f"measured, \"+49221\" becomes one showing 49221, and \"+49 221\" evaluates to "
             f"#ERROR! \"Formula parse error\". An apostrophe keeps a value as typed "
             f"(\"'+49 221\"), and a number goes in as JSON.",
+            file=sys.stderr,
+        )
+
+
+# Asks a values write to answer with its cells as they landed, for dropped_cells(). As
+# typed, since an evaluated echo makes the reply wait for the formulas written – measured,
+# four heavy ones took 2.2 to 2.6s that way, against 0.3 to 0.4s as typed or with no echo.
+ECHO = {"includeValuesInResponse": True, "responseValueRenderOption": "FORMULA"}
+
+
+def as_rows(values, major):
+    """A ValueRange's values row by row, whichever way round it holds them."""
+    if major != "COLUMNS":
+        return values or []
+    width = max((len(col) for col in values or []), default=0)
+    return [[col[i] if i < len(col) else None for col in values] for i in range(width)]
+
+
+def dropped_cells(sent, landed):
+    """The cells a values write gave a value to that came back empty, in A1.
+
+    `sent` is the ValueRange written and `landed` the `updatedData` of the reply,
+    the cells as typed. A cell covered by a merge discards what is written to it
+    while the API counts it written – measured, its echo is empty, a formula's
+    too. A lone apostrophe is stored as nothing, so it does not count. A reply
+    without `updatedData` has nothing to compare.
+    """
+    if not isinstance(landed, dict):
+        return []
+    rows = as_rows(sent.get("values"), sent.get("majorDimension"))
+    back = as_rows(landed.get("values"), landed.get("majorDimension"))
+    where = landed.get("range", "")
+    tab, sep, _ = where.rpartition("!")
+    try:
+        _, (r0, c0, _, _) = a1_cells(where)
+    except ToolError:
+        r0 = c0 = None
+    dropped = []
+    for i, row in enumerate(rows):
+        for j, v in enumerate(row if isinstance(row, list) else []):
+            if v is None or v in ("", "'"):
+                continue
+            got = back[i][j] if i < len(back) and j < len(back[i]) else None
+            if got in ("", None):
+                dropped.append(f"{tab}{sep}{col_name(c0 + j)}{r0 + i + 1}"
+                               if r0 is not None else where)
+    return dropped
+
+
+def warn_dropped(cells):
+    """Flag the cells dropped_cells() found, after the write they went missing from."""
+    if cells:
+        print(
+            f"WARNING: {len(cells)} cell(s) written came back empty ({sample_of(cells)}). A "
+            f"cell covered by a merge does that – only a merge's top-left cell keeps a value, "
+            f"and the API counts the write all the same. `gsheets objects` lists the merges.",
             file=sys.stderr,
         )
 
@@ -1370,16 +1441,19 @@ class Client(gcomments.Threads):
         warn_plus(values)
         warn_locale(self.service, self.id, values)
         call = self.service.values().update if kind == "update" else self.service.values().append
-        result = send(call(spreadsheetId=self.id, range=rng,
-                           valueInputOption="USER_ENTERED", body={"values": values}), self.dry)
-        return result.get("updatedCells") or result.get("updates", {}).get("updatedCells", 0)
+        result = send(call(spreadsheetId=self.id, range=rng, valueInputOption="USER_ENTERED",
+                           body={"values": values}, **ECHO), self.dry)
+        updates = result.get("updates", {})
+        warn_dropped(dropped_cells({"values": values},
+                                   result.get("updatedData") or updates.get("updatedData")))
+        return result.get("updatedCells") or updates.get("updatedCells", 0)
 
     @contextlib.contextmanager
     def what_if(self, changes):
         """Set cells for the length of a `with` block, then put back exactly what they held.
 
         `changes` maps cells to new values – {"Eckdaten!D75": 0, "Tab!B2:C2": [[1, 2]]}, a
-        lone value standing for one cell – written as update_many() writes them, locale check
+        lone value standing for one cell – written as update_many() writes them, its checks
         included. Read the results inside the block – a read right after the write already
         sees the sheet recalculated, measured with no pause. On the way out, an exception included,
         each cell gets back its userEnteredValue as it was – formula, number, text or nothing –
@@ -1498,8 +1572,11 @@ class Client(gcomments.Threads):
         warn_plus(rows)
         warn_locale(self.service, self.id, rows)
         result = send(self.service.values().batchUpdate(spreadsheetId=self.id, body={
-            "valueInputOption": "USER_ENTERED", "data": data,
+            "valueInputOption": "USER_ENTERED", "data": data, **ECHO,
         }), self.dry)
+        # The replies come in the order of `data`, measured.
+        warn_dropped([cell for d, reply in zip(data, result.get("responses", []))
+                      for cell in dropped_cells(d, reply.get("updatedData"))])
         return result.get("totalUpdatedCells", 0)
 
     def clear(self, *ranges):
@@ -1520,11 +1597,16 @@ class Client(gcomments.Threads):
         if not isinstance(pairs, list) or not all(isinstance(p, list) for p in pairs):
             raise ToolError('link: expected [["text", "url"], …], one pair per cell downward – '
                             '"" as the url for plain text')
-        gid, row0, col0 = grid_start(self.service, self.id, rng)
-        rows = []
-        for pair in pairs:
+        first = first_cell(rng)
+        tabs, merges = self._tabs_and_merges()
+        start = grid_range(tabs, first)
+        gid, row0, col0 = start["sheetId"], start["startRowIndex"], start["startColumnIndex"]
+        rows, given = [], []
+        for i, pair in enumerate(pairs):
             text = str(pair[0]) if pair else ""
             uri = pair[1] if len(pair) > 1 else ""
+            if text or uri:
+                given.append((row0 + i, col0))
             rows.append({"values": [{
                 "userEnteredValue": {"stringValue": text},
                 # A run covering the whole cell is what Sheets normalizes into
@@ -1532,6 +1614,13 @@ class Client(gcomments.Threads):
                 "textFormatRuns": [{"startIndex": 0, "format": {"link": {"uri": uri}}}]
                 if uri else [],
             }]})
+        lost = covered_cells(given, merges.get(gid, []))
+        if lost:
+            title = next(t["title"] for t in tabs if t["sheetId"] == gid)
+            names = [f"{quoted_tab(title)}!{col_name(c)}{r + 1}" for r, c in lost]
+            print(f"WARNING: {len(names)} cell(s) lie under a merge without being its top-left "
+                  f"({sample_of(names)}). Only that cell keeps what is written – the text and "
+                  f"link given these are discarded silently, measured.", file=sys.stderr)
         send(self.service.batchUpdate(spreadsheetId=self.id, body={"requests": [{"updateCells": {
             "start": {"sheetId": gid, "rowIndex": row0, "columnIndex": col0},
             "rows": rows,
