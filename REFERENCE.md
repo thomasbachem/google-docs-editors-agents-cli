@@ -67,7 +67,7 @@ processes that wrote it. Three properties worth knowing:
   that truncated it would take its siblings' entries with it – so remove it
   between runs, or the totals keep counting the run before.
 
-**Warnings do not travel this way, deliberately.** `warn_locale` and the quota notices go to stderr,
+**Warnings do not travel this way, deliberately.** The write warnings and the quota notices go to stderr,
 which presupposes a reader — and a pipeline has none. Collecting them belongs to whoever *starts*
 the processes and already holds the streams, not to the tool that only emits them: a runner that
 captures stderr per generator can name the lines it saw beside the usage line, rather than piping
@@ -559,6 +559,27 @@ either. It is read as a decimal and passes. That is the deliberate direction to 
 missed one surfaces as `#ERROR!` in the cell, while a false alarm fires on every build of a
 *correct* workbook and teaches people to ignore warnings — hitting exactly those who followed the
 decimal convention.
+
+## Text that does not stay text
+
+Measured on 2026-12-16 against the scratch sheet, on `de_DE`, the `+` rows on `en_US` as well:
+
+| Written as a string | In a plain cell | In a cell formatted as text |
+|---|---|---|
+| `"+49221"`, `"+5"`, `"+ 1"` | a formula – `+49221` is stored as typed and shows 49221 | the same |
+| `"+49 221"`, `"+"` | `#ERROR!` "Formula parse error" | the same |
+| `"=1+1"` | a formula | the same |
+| `"-5"` | a number | text |
+| `"#N/A"` | a real `#N/A` error | text |
+| `"-x"`, `"- Dach erneuert"`, `"@y"`, `"*x"`, `"-"`, `"@"` | text | text |
+
+So a leading `+` is the one that makes a formula where no `=` asked for one – `"-A5"` stays text
+too – and `update`, `append` and `update-many` warn on it, with no locale read. An apostrophe keeps
+any of these as typed, `=` included – `"'+49 221"`, `"'=1+1"` – and is not part of the value, so
+the text reads back without it, from `get --formulas` too. Written back, it parses: `'=1+1` comes
+back a formula, `'+49 221` `#ERROR!`, `'-5` the number -5, `'007` 7, `'1,5` 1.5, `'26.05.2023` a
+date and `'TRUE` a boolean. `cells --fields=userEnteredValue` tells `stringValue` from
+`formulaValue` and `numberValue`, and `what_if` restores through `userEnteredValue`, text as text.
 
 ## Reading formatting: which field answers which question
 

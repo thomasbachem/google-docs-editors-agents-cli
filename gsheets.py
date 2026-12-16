@@ -117,6 +117,12 @@ not guarantees. Dates ("26.05.2023") are exempt: on a de_DE sheet they are
 correct, and warning per row would drown the one case that matters. Patterns are
 not checked at all, since a pattern is right exactly when it looks wrong.
 
+A leading '+' is no matter of locale: Sheets reads it as a formula in any locale,
+in a cell formatted as text too. "+49221" becomes one showing 49221, and
+"+49 221" a parse error, so `update`, `append` and `update-many` warn on a
+string starting with '+'. An apostrophe keeps any value as typed – "'+49 221",
+"'=1+1", "'007" – and is not stored, so such text reads back without it.
+
 Links, and how to verify them: `link` writes display text plus a hyperlink.
 Reading one back is a trap, because a run covering the whole cell is normalized
 on save – `textFormatRuns` comes back EMPTY and the link moves to
@@ -220,7 +226,8 @@ percentage, "=A1*2" below it, a date, the boolean TRUE:
     would parse does not: kept as text by an apostrophe, it reads back without
     one, and written back "=1+1" becomes a formula, "007" the number 7, "1,5"
     1.5, "26.05.2023" a date and "TRUE" a boolean, measured. `cells
-    --fields=userEnteredValue` tells the kinds apart.
+    --fields=userEnteredValue` tells the kinds apart, and `what_if` puts back
+    text as text.
   • --unformatted, each cell's raw value, formulas evaluated: 0.125  0.25  45072
     true. A date is its serial number – days since 1899-12-30.
 
@@ -232,7 +239,7 @@ a quota that counts calls, not requests:
     with its tab and start row/column – both in the order the ranges were given.
   • `update-many` writes every range in ONE request, taking either
     '[{"range":"Tab!A1","values":[[1]]}, …]' or '{"Tab!A1": [[1]], …}'.
-    The locale check covers all of it.
+    The checks `update` makes cover all of it.
   • `clear` and `reset` take any number of ranges and tabs, likewise one call
     each however many. `reset` resolves every sheetId from one metadata read,
     so a nine-tab workbook costs 2 calls rather than 18.
@@ -1004,6 +1011,26 @@ def warn_locale(s, ref, values):
         )
 
 
+def warn_plus(values):
+    """Flag strings that a leading '+' turns into formulas, whatever the locale.
+
+    Measured on de_DE and en_US alike, and in a cell formatted as text too:
+    "+49221" is stored as the formula +49221 and shows 49221, while "+49 221"
+    fails to parse. No read is needed, since the locale plays no part.
+    """
+    hits = [v for row in values if isinstance(row, list) for v in row
+            if isinstance(v, str) and v.startswith("+")]
+    if hits:
+        print(
+            f"WARNING: {len(hits)} value(s) start with '+' ({sample_of(hits)}). Sheets reads "
+            f"a leading '+' as a formula in any locale, in a cell formatted as text too – "
+            f"measured, \"+49221\" becomes one showing 49221, and \"+49 221\" evaluates to "
+            f"#ERROR! \"Formula parse error\". An apostrophe keeps a value as typed "
+            f"(\"'+49 221\"), and a number goes in as JSON.",
+            file=sys.stderr,
+        )
+
+
 def place_comments(found):
     """Every thread of a spreadsheet read, with the tab and cell its anchor is on.
 
@@ -1336,6 +1363,7 @@ class Client(gcomments.Threads):
     def _write_values(self, kind, rng, values):
         if not (isinstance(values, list) and all(isinstance(row, list) for row in values)):
             raise ToolError(f"{kind}: {VALUES_SHAPE}, got {json.dumps(values)[:40]}")
+        warn_plus(values)
         warn_locale(self.service, self.id, values)
         call = self.service.values().update if kind == "update" else self.service.values().append
         result = send(call(spreadsheetId=self.id, range=rng,
@@ -1462,7 +1490,9 @@ class Client(gcomments.Threads):
                 isinstance(d, dict) and "range" in d for d in data):
             raise ToolError('update-many: expected \'[{"range":…,"values":…}, …]\' or '
                             '\'{"Tab!A1": [[…]], …}\' – see `gsheets` for both forms')
-        warn_locale(self.service, self.id, [row for d in data for row in d.get("values", [])])
+        rows = [row for d in data for row in d.get("values", [])]
+        warn_plus(rows)
+        warn_locale(self.service, self.id, rows)
         result = send(self.service.values().batchUpdate(spreadsheetId=self.id, body={
             "valueInputOption": "USER_ENTERED", "data": data,
         }), self.dry)

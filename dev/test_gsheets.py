@@ -280,6 +280,14 @@ check("no locale lookup when values are safe",
 _, err = run(["gsheets", "append", "ID", "A1", '[["1.234"]]'])
 check("append is guarded too", "WARNING" in err)
 
+# A leading '+' makes a formula in any locale, measured, so no locale read is needed.
+_, err = run(["gsheets", "update", "ID", "A1", '[["+49 221", "-x", "@y"]]'], locale="en_US")
+check("warns on a leading '+' whatever the locale, without reading it",
+      "'+49 221'" in err and not any(c[0] == "get" for c in calls), repr(err))
+check("and not on '-' or '@', which stay text", "'-x'" not in err and "'@y'" not in err, repr(err))
+_, err = run(["gsheets", "update-many", "ID", '{"A1": [["+5"]]}'])
+check("update-many warns on a leading '+' too", "'+5'" in err, repr(err))
+
 run(["gsheets", "delete-rows", "ID", "Tab1", "3", "4"])
 rng = calls[-1][1]["body"]["requests"][0]["deleteDimension"]["range"]
 check("delete-rows -> 0-based, end-exclusive",
