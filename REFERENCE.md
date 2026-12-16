@@ -502,7 +502,7 @@ All measured on the scratch sheet:
 |---|---|---|
 | Values | German | `"0,125"` — `"1.5"` becomes 1 May, `"0.125"` 125, `"0.5"` stays text |
 | Formula separators | German | `=IF(1<=12;0;5)` — with commas: `#ERROR!` |
-| **Number format patterns** | **US** | pattern `#,##0.0` displays 1234.5 as `1.234,5` |
+| **Number format patterns**, `TEXT()`'s too | **US** | pattern `#,##0.0` displays 1234.5 as `1.234,5`; `=TEXT(1234,5;"0,00")` gives `1.235` |
 
 The pattern row is the one that catches people twice. Comma means thousands and dot means decimal
 *inside the pattern* whatever the locale, and the sheet then renders them the German way round — so

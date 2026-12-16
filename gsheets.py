@@ -107,7 +107,9 @@ would be IN THE SHEET'S OWN LOCALE. On a de_DE sheet that means:
     the sheet renders them the German way round. So values are German, formula
     separators are German, patterns are English – three conventions in one
     call. Watch "0.#" especially: on de_DE it appends a bare separator, so 7
-    shows as "7," – and "#,##0.#" is no way around it.
+    shows as "7," – and "#,##0.#" is no way around it. TEXT()'s pattern is one
+    too: on de_DE, =TEXT(1234,5;"#,##0.00") gives "1.234,50", while "0,00"
+    gives "1.235".
 `update`/`append` warn on both checkable halves – a dotted-decimal string, and
 a formula separating arguments with ',' – whenever the sheet's locale is not
 English. The formula check skips a DECIMAL comma ("=0,035*B91"), since that is
@@ -312,7 +314,9 @@ than the API's own 0-based `insertDimension`; new rows inherit from the row BELO
 
 `group-rows`/`ungroup-rows` are the same 1-based span. Grouping inside a group
 nests one level deeper, and ungrouping LOWERS the depth rather than deleting, so
-the two are inverses only at the top level.
+the two are inverses only at the top level. Two groups at one depth with no row
+between them MERGE: rows 20–23 grouped, then 24–27, make one group 20–27,
+measured, and `ungroup-rows 24 27` splits it back. A row's gap keeps them apart.
 
 Neither touches the collapse state, and one measured surprise follows from that:
 UNGROUPING DOES NOT CLEAR THE COLLAPSE FLAG. The sheet keeps it against the
