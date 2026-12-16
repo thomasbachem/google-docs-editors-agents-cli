@@ -2,16 +2,18 @@
 """One-time (re-)authorization for gsheets: opens a browser consent for the
 "Sheets CLI" OAuth client and stores the refresh token in token.json.
 
-    python3 auth.py [--scripts] [path-to-the-downloaded-client-json]
+    python3 auth.py [--scripts] [--files] [path-to-the-downloaded-client-json]
 
 Scopes: spreadsheets and documents (read/write the contents of sheets and
 docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
 exist so the tools can report which Google account they act as. --scripts adds
 script.projects for `gsheets script-*`, opt-in because a token carrying it can
-rewrite the code that runs inside any spreadsheet the account can edit.
+rewrite the code that runs inside any spreadsheet the account can edit. --files
+adds drive.file for `copy`, `trash` and `untrash`, opt-in because a token
+carrying it can make files and move the ones it made into the bin.
 
 A re-consent keeps every scope the current token holds, so it only ever adds –
-`--scripts` need not be repeated, and a token granted more than the defaults
+an option need not be repeated, and a token granted more than the defaults
 keeps it. Narrowing one takes deleting token.json first.
 
 drive.readonly is there for Drive file chips: writing one makes Google read the
@@ -56,7 +58,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/userinfo.email",
 ]
 # Asked for only when named – see the module docstring.
-OPTIONAL = {"--scripts": "https://www.googleapis.com/auth/script.projects"}
+OPTIONAL = {"--scripts": "https://www.googleapis.com/auth/script.projects",
+            "--files": "https://www.googleapis.com/auth/drive.file"}
 
 
 def email_from_id_token(raw):
@@ -141,7 +144,8 @@ def warn_disabled_apis(creds, scripts=False):
         ("Docs", ("docs", "v1"), lambda s: s.documents().get(documentId=NO_SUCH_ID),
          "gdocs will fail on first use"),
         ("Drive", ("drive", "v3"), lambda s: s.files().get(fileId=NO_SUCH_ID),
-         "writing a Drive file chip through `batch` may fail – not measured with the API off"),
+         "`copy`, `trash` and `untrash` will fail, and writing a Drive file chip through "
+         "`batch` may – not measured with the API off"),
     ]
     if scripts:
         # A create, not a get: a get for an id that cannot exist is refused as malformed
@@ -177,7 +181,7 @@ def main():
     options = [a for a in sys.argv[1:] if a.startswith("--")]
     unknown = [o for o in options if o not in OPTIONAL]
     if unknown:
-        sys.exit(f"unknown option {unknown[0]} – the one there is: {', '.join(OPTIONAL)}")
+        sys.exit(f"unknown option {unknown[0]} – the ones there are: {', '.join(OPTIONAL)}")
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
     given = paths[0] if paths else ""
     if (given or not os.path.exists(secrets)) and not adopt_client(secrets, given):

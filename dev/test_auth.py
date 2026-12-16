@@ -224,11 +224,18 @@ run_case("re-auth with --scripts", broad, jwt("a@b.de"), 0, "a@b.de", "id_token"
 asked("--scripts adds the Apps Script scope to the rest",
       SCRIPTS in ASKED and DRIVE in ASKED, str(ASKED))
 run_case("fresh auth without --scripts", None, jwt("a@b.de"), 0, "a@b.de", "id_token")
-asked("the Apps Script scope is opt-in", SCRIPTS not in ASKED, str(ASKED))
+asked("the Apps Script scope is opt-in, and so is drive.file",
+      SCRIPTS not in ASKED and DRIVE + ".file" not in ASKED, str(ASKED))
 run_case("a mistyped option is refused before any consent", None, jwt("a@b.de"), 1, None, None,
          argv=["--script"])
-asked("naming the option there is", not ASKED and "--scripts" in (SAID[0] if SAID else ""),
+asked("naming the options there are",
+      not ASKED and all(o in (SAID[0] if SAID else "") for o in ("--scripts", "--files")),
       SAID[0] if SAID else "")
+run_case("re-auth with --files", None, jwt("a@b.de"), 0, "a@b.de", "id_token",
+         argv=["--files"])
+asked("--files adds drive.file beside the read-only Drive scope, and only when named",
+      DRIVE + ".file" in ASKED and DRIVE + ".readonly" in ASKED and SCRIPTS not in ASKED,
+      str(ASKED))
 
 print("\n=== auth.py: adopting the downloaded client ===")
 

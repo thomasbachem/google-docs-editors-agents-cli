@@ -342,6 +342,31 @@ Every written chip showed the file's title. The 403 names all three scopes as ac
 `drive.file` passing the first column proves nothing about a file the app never touched – hence
 `drive.readonly`.
 
+## Copying and trashing files
+
+Measured on 2026-12-16, in a folder made in the editor on a shared drive, the source a copy that
+Claude's Drive connector made, so not this app's:
+
+| Sent | What happened |
+|---|---|
+| `files.copy` naming no `parents` | the copy lands in the original's folder |
+| `drive.readonly` + `drive.file`, copying the connector's file into the folder | copied – the copy then reads `isAppAuthorized: true` |
+| the same token trashing its copy, then untrashing it | both done |
+| the same token trashing the connector's file | HTTP 403 "The user has not granted the app … write access to the file …" |
+| the same token listing the folder | all 7 items, as many as a token with the whole `drive` scope lists |
+| Trashing a folder | its contents read as trashed about 5 seconds later, `explicitlyTrashed: false`; untrashing the folder brings them back in about 5 seconds too |
+| Trashing a file on its own, then its folder, then untrashing the folder | the file stays in the bin, `explicitlyTrashed: true` |
+| Untrashing a file whose folder is in the bin | the file comes back at the drive's top level, out of its folder |
+| Trashing a file already in the bin | accepted, nothing changes |
+| `files.get` on a shared drive's file without `supportsAllDrives` | HTTP 404 "File not found" |
+| A shared drive's top-level folder, read with `files.get` | named "Drive" – the drive's own name takes `drives.get`. My Drive's is named in the account's language |
+
+So `trash` reaches no further than the token's scope: `drive.file` keeps it to the files these
+tools made, the same limit the connector has. Read through the connector on the same account, a
+copy these tools made showed `canEdit` and `canTrash` false, and the shared drive `canAddChildren`
+false, although the account manages that drive – the limit is the app's, not the account's.
+`untrash` refuses a file whose folder is in the bin, since bringing it back alone moves it.
+
 ## Version history
 
 The named versions under File > Version history – the ones you restore to – have no API. Measured

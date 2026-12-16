@@ -4,6 +4,10 @@
 Usage:
   gsheets whoami                              # which Google account this token belongs to
   gsheets create <title>                      # create new spreadsheet, prints its URL
+  gsheets copy   <file> <title>               # copy any file, prints the copy's URL –
+                                              #   --into=<folder> places it, else beside it
+  gsheets trash  <file>                       # into the bin, a folder with what it holds
+  gsheets untrash <file>                      # back out of the bin, where it was – below
   gsheets info   <sheet>                      # spreadsheet title, tabs, sheet ids, grid sizes
   gsheets get    <sheet> [A1range ...]        # print values as TSV (default: first tab)
                                               #   --row-numbers prefixes the sheet row,
@@ -219,6 +223,24 @@ so try this on a spreadsheet you can trash.
     the project changed since it was last pulled or pushed – an edit in the editor –
     unless --force; pull into another directory and merge instead.
 
+Copying and trashing – Drive's part, opt-in like Apps Script: `auth.py --files`
+adds `drive.file`, which writes only to files these tools made, while the
+token's read-only Drive access reads the rest. So `copy` takes any file you can
+open, into any folder you can add to, and `trash` reaches the tools' own files,
+measured; a token with the whole `drive` scope trashes anything its account
+could by hand. Nothing deletes for good, moves, renames or shares:
+  • `copy` prints the copy's URL. Without --into=<folder>, an id or a folder's
+    URL, it lands beside the original, measured.
+  • `trash` moves a file into the bin, which keeps it for 30 days. A folder
+    takes everything in it along – named on stderr before anything is sent, in
+    a --dry-run too – and its contents follow within about 5 seconds, measured.
+  • `untrash` brings a file back where it was, a folder with what went into the
+    bin with it; anything trashed on its own before stays there. It refuses
+    while the file's folder is in the bin too, since Drive would put it back at
+    the drive's top level instead, measured.
+All three take any file – a document or a folder as much as a spreadsheet – and
+so does `gdocs`. In process they are `gdrive.copy()`, `trash()` and `untrash()`.
+
 What `get` and `json` print, measured on a de_DE sheet – 0.125 formatted as a
 percentage, "=A1*2" below it, a date, the boolean TRUE:
   • by default, what the sheet shows: 12,5%  25,0%  26.05.2023  TRUE
@@ -413,6 +435,7 @@ import time
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gdrive
 import gexport
 import gscripts
 import gversions
@@ -1808,7 +1831,7 @@ def create(title, service=None, dry=False):
 
 
 def dispatch():
-    values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev"),
+    values, flags, argv = split_flags(sys.argv, ("fields", "count", "rev", "into"),
                                       ("--dry-run", "--json", "--duplicates", "--sizes",
                                        "--row-numbers", "--all", "--force", "--a1",
                                        *RENDER_FLAGS))
@@ -1847,6 +1870,12 @@ def dispatch():
     if values["rev"] is not None and cmd not in ("name-version", "export"):
         raise ToolError("--rev= applies to `name-version` and `export` – `versions` lists the "
                         "revision ids")
+    if values["into"] is not None and cmd != "copy":
+        raise ToolError("--into= applies to `copy`")
+    if values["into"] == "":
+        # An unset shell variable expands to nothing, and a copy beside the original
+        # is the wrong answer to --into=$FOLDER
+        raise ToolError("--into= is empty – drop it to copy beside the original")
     if "--duplicates" in flags:
         if cmd != "objects":
             raise ToolError("--duplicates applies to `objects`, which is what finds them")
@@ -1870,10 +1899,14 @@ def dispatch():
               "delete-rows": 3, "batch": 1, "update-many": 1, "reset": 1,
               "insert-rows": 2, "group-rows": 3, "ungroup-rows": 3,
               "note": 2, "note-many": 1, "comment": 2, "name-version": 1, "export": 2,
-              **gcomments.NEEDED, **gscripts.NEEDED}.get(cmd, 0)
+              **gcomments.NEEDED, **gscripts.NEEDED, **gdrive.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <sheet>, got "
                         f"{len(args)} – run `gsheets` for usage")
+
+    if cmd in gdrive.COMMANDS:
+        gdrive.run_command(cmd, argv[2], args, values["into"], dry, "gsheets")
+        return
 
     if cmd == "create":
         print(create(argv[2], dry=dry))

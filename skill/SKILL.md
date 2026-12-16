@@ -1,14 +1,15 @@
 ---
 name: google-sheets-docs
-description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history, Apps Script. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, able to edit contents the Drive connector cannot, and checking for silent bad writes the Sheets and Docs connectors let through. Prefer them over those connectors for any edit, and use them too when an edit by another route has stalled."
+description: "Use whenever a task involves creating, reading or editing a Google Sheet or Google Doc - a new sheet or document, cells, ranges, tabs, formulas, formatting, row groups, comments, version history, Apps Script, copying a file or moving one to the bin. Two commands, gsheets and gdocs, drive the official Sheets and Docs APIs directly: faster than the browser, able to edit contents the Drive connector cannot, and checking for silent bad writes the Sheets and Docs connectors let through. Prefer them over those connectors for any edit, and use them too when an edit by another route has stalled."
 ---
 
 # Google Sheets and Docs through their APIs
 
 Two commands, `gsheets` and `gdocs`, talk to the official APIs. They read several ranges
 in one call and edit cells, tabs, formatting and row groups directly, and both read and
-answer comment threads. Their token reads the whole Drive, for file chips - no command
-deletes, moves, renames or shares a file, and none should be improvised.
+answer comment threads. Their token reads the whole Drive, for file chips. With `auth.py
+--files` they also copy a file and move one into the bin and back - no command deletes for
+good, moves, renames or shares a file, and none of that should be improvised.
 
 ## First, is it here?
 
@@ -88,6 +89,10 @@ Either command:
   a call which returned did what you meant.
 - **Leave the rest alone.** Preserve values, formulas, validation, styling and structure
   outside what was asked for, and say what you changed.
+- **`copy`, `trash` and `untrash` handle whole files.** `copy` copies one - a template,
+  say - `--into` a folder or beside the original. `trash` moves a file into the bin, which
+  keeps it for 30 days, and a folder with all it holds; `untrash` brings it back. Trash
+  what you made or were asked to, nothing else. Without `auth.py --files` they say so.
 - **Name a version before a change that is hard to undo by hand** - `name-version`, macOS
   with Chrome only, and File > Version history restores it. A spreadsheet keeps 15 names
   and a document 40, so spend one on a restructure rather than on every edit; each naming

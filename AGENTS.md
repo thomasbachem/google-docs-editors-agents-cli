@@ -20,6 +20,7 @@ and worth reading before you add a flag.
 | `gversions.py` | the version history both share – the tiles read over OAuth, the naming over Chrome's session |
 | `gexport.py` | exporting as the editor prints, which both share – the download and its waits, the page count, the PNG through Quick Look |
 | `gscripts.py` | Apps Script projects bound to a spreadsheet – an opt-in scope, the project's id recorded on the sheet as developer metadata |
+| `gdrive.py` | copying a file and moving one into the bin and back, which both share – an opt-in scope, and never further than the bin |
 | `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |
 | `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
@@ -44,8 +45,8 @@ cannot verify a claim on a real sheet, do not write it down as a fact.
 
 ## Leave the scratch surfaces empty
 
-No command deletes a file, so every throwaway spreadsheet or document these tools create is litter
-someone has to clear by hand. Two surfaces exist for live checks – leave them empty when done.
+Every throwaway spreadsheet or document these tools create is litter until someone trashes it, so
+two surfaces exist for live checks – leave them empty when done.
 
 | Surface | Why it looks like this |
 |---|---|
@@ -74,13 +75,13 @@ Putting them back:
   change or table row has no row there
 
 Apps Script is the one thing these surfaces cannot take: no API deletes a project, so one bound to
-`gsheet Scratch` would stay for good. Measure `script-*` on a throwaway spreadsheet instead, trashed
-afterwards – which no command here does, so it needs the maintainer's go-ahead each time.
+`gsheet Scratch` would stay for good. Measure `script-*` on a throwaway spreadsheet instead, and
+`gsheets trash` it afterwards.
 
 `gsheets delete-rows` is structural: it shrinks the grid rather than blanking cells, so restore the
 count with `appendDimension` through `gsheets batch`, or with `insert-rows` at a given position.
 
-## The Drive scope is read-only, for file chips
+## The Drive scope is read-only, writing opt-in
 
 Comments needed the full `drive` scope from 2026-09-14 until the Sheets and Docs APIs began serving
 them, generally available since 2026-09-30. What still needs Drive is writing a file chip – a Sheets
@@ -89,9 +90,16 @@ them, generally available since 2026-09-30. What still needs Drive is writing a 
 shared with you; `drive.file` only to a file the app is authorized for (`isAppAuthorized`), so not
 to one made in the editor. So the token asks for `drive.readonly` (decided 2026-10-11).
 
-No command deletes, moves, renames or shares a file. Keep that a promise of the code, whatever the
-token allows – a command that does any of those is a decision for the maintainer, not a feature to
-slip in.
+`copy`, `trash` and `untrash` write to Drive, so they need `drive.file`, asked for only by `auth.py
+--files`. Measured on 2026-12-16 with a token holding it beside `drive.readonly`: a file made
+elsewhere copies into a folder made elsewhere, on a shared drive too, the copy then counts as the
+app's own, and trashing a file made elsewhere is refused. A token holding the whole `drive` scope
+trashes whatever its account could by hand.
+
+No command deletes a file for good, moves, renames or shares one: `trash` moves a file into the bin,
+which keeps it for 30 days, and `untrash` brings it back where it was (decided 2026-12-16). Keep
+that a promise of the code, whatever the token allows – a command that does more is a decision for
+the maintainer, not a feature to slip in.
 
 ## Version naming reaches past the token
 

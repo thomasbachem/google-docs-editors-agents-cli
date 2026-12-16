@@ -4,6 +4,10 @@
 Usage:
   gdocs whoami                                # which Google account this token belongs to
   gdocs create  <title>                       # create a new document, prints its URL
+  gdocs copy    <file> <title>                # copy any file, prints the copy's URL –
+                                              #   --into=<folder> places it, else beside it
+  gdocs trash   <file>                        # into the bin, a folder with what it holds
+  gdocs untrash <file>                        # back out of the bin, where it was – below
   gdocs info    <doc>                         # title, tabs, end index, heading outline
   gdocs get     <doc>                         # print the text
   gdocs index   <doc>                         # print the text with the indices edits need
@@ -154,6 +158,17 @@ tab is exported as the first tab without an error, so `export` checks it first,
 and the documents scope alone is refused with HTTP 401 – the token's Drive scope,
 read-only as it is, is what lets the download through.
 
+Copying and trashing – Drive's part, opt-in: `auth.py --files` adds `drive.file`,
+which writes only to files these tools made, while the token's read-only Drive
+access reads the rest. So `copy` takes any file you can open, into any folder you
+can add to – beside the original without --into=<folder> – and `trash` reaches
+the tools' own files; a token with the whole `drive` scope trashes anything its
+account could by hand. `trash` moves a file into the bin, which keeps it for 30
+days, a folder with everything in it, named on stderr before anything is sent;
+`untrash` brings it back where it was. Nothing deletes for good, moves, renames
+or shares. All three take any file, a spreadsheet or a folder too, and `gsheets`
+has the same three – its usage text has the measurements.
+
 There is no Markdown or HTML import: text goes in plain and structure is
 applied afterwards with `style`/`format`. A converting Drive upload could do it
 in one step and is not built. The shared token reads Drive, read-only, for file
@@ -167,6 +182,7 @@ from itertools import groupby
 
 # gauth before anything of Google's – it hides the warnings they print on import
 import gcomments
+import gdrive
 import gexport
 import gversions
 from gauth import (DOCS_SCOPE, DryRun, RetryingRequest, ToolError, account, as_int,
@@ -777,7 +793,7 @@ def create(title, service=None, dry=False):
 
 
 def dispatch():
-    values, flags, argv = split_flags(sys.argv, ("tab", "rev"),
+    values, flags, argv = split_flags(sys.argv, ("tab", "rev", "into"),
                                       ("--dry-run", "--json", "--all", "--suggest"))
     if values["tab"] == "":
         # An unset shell variable expands to nothing, and silently writing to
@@ -796,6 +812,14 @@ def dispatch():
         # looks like it might place content, and it cannot.
         raise ToolError(f"--tab= does not apply to `{cmd}` – it names a tab inside a "
                         f"document that already exists")
+    if tab and cmd in gdrive.COMMANDS:
+        raise ToolError(f"--tab= does not apply to `{cmd}` – it acts on the whole file")
+    if values["into"] is not None and cmd != "copy":
+        raise ToolError("--into= applies to `copy`")
+    if values["into"] == "":
+        # An unset shell variable expands to nothing, and a copy beside the original
+        # is the wrong answer to --into=$FOLDER
+        raise ToolError("--into= is empty – drop it to copy beside the original")
     if tab and cmd in gcomments.COMMANDS:
         raise ToolError(f"--tab= does not apply to `{cmd}` – a thread belongs to the whole "
                         f"document, and `comments` names the tab each one is in")
@@ -835,10 +859,15 @@ def dispatch():
     args = argv[3:]
     needed = {"append": 1, "insert": 2, "replace": 2, "delete": 2,
               "style": 3, "format": 3, "batch": 1, "comment": 3, "name-version": 1, "export": 1,
-              **dict.fromkeys(SETTLE_COMMANDS, 1), **gcomments.NEEDED}.get(cmd, 0)
+              **dict.fromkeys(SETTLE_COMMANDS, 1), **gcomments.NEEDED,
+              **gdrive.NEEDED}.get(cmd, 0)
     if len(args) < needed:
         raise ToolError(f"{cmd}: expected {needed} argument(s) after <doc>, got "
                         f"{len(args)} – run `gdocs` for usage")
+
+    if cmd in gdrive.COMMANDS:
+        gdrive.run_command(cmd, argv[2], args, values["into"], dry, "gdocs")
+        return
 
     if cmd == "create":
         print(create(argv[2], dry=dry))
