@@ -6,6 +6,7 @@ Usage:
   gdocs create  <title>                       # create a new document, prints its URL
   gdocs copy    <file> <title>                # copy any file, prints the copy's URL –
                                               #   --into=<folder> places it, else beside it
+  gdocs rename  <file> <title>                # a new name, printing the old one
   gdocs trash   <file>                        # into the bin, a folder with what it holds
   gdocs untrash <file>                        # back out of the bin, where it was – below
   gdocs info    <doc>                         # title, tabs, end index, heading outline
@@ -158,16 +159,17 @@ tab is exported as the first tab without an error, so `export` checks it first,
 and the documents scope alone is refused with HTTP 401 – the token's Drive scope,
 read-only as it is, is what lets the download through.
 
-Copying and trashing – Drive's part, opt-in: `auth.py --files` adds `drive.file`,
-which writes only to files these tools made, while the token's read-only Drive
-access reads the rest. So `copy` takes any file you can open, into any folder you
-can add to – beside the original without --into=<folder> – and `trash` reaches
-the tools' own files; a token with the whole `drive` scope trashes anything its
-account could by hand. `trash` moves a file into the bin, which keeps it for 30
-days, a folder with everything in it, named on stderr before anything is sent;
-`untrash` brings it back where it was. Nothing deletes for good, moves, renames
-or shares. All three take any file, a spreadsheet or a folder too, and `gsheets`
-has the same three – its usage text has the measurements.
+Copying, renaming and trashing – Drive's part, opt-in: `auth.py --files` adds
+`drive.file`, which writes only to files these tools made, while the token's
+read-only Drive access reads the rest. So `copy` takes any file you can open,
+into any folder you can add to – beside the original without --into=<folder> –
+while `rename` and `trash` reach the tools' own files; a token with the whole
+`drive` scope changes anything its account could by hand. `rename` prints the
+old name and the command that puts it back. `trash` moves a file into the bin,
+which keeps it for 30 days, a folder with everything in it, named on stderr
+before anything is sent; `untrash` brings it back where it was. Nothing deletes
+for good, moves or shares. All four take any file, a spreadsheet or a folder
+too, and `gsheets` has the same four – its usage text has the measurements.
 
 There is no Markdown or HTML import: text goes in plain and structure is
 applied afterwards with `style`/`format`. A converting Drive upload could do it

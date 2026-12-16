@@ -20,7 +20,7 @@ and worth reading before you add a flag.
 | `gversions.py` | the version history both share – the tiles read over OAuth, the naming over Chrome's session |
 | `gexport.py` | exporting as the editor prints, which both share – the download and its waits, the page count, the PNG through Quick Look |
 | `gscripts.py` | Apps Script projects bound to a spreadsheet – an opt-in scope, the project's id recorded on the sheet as developer metadata |
-| `gdrive.py` | copying a file and moving one into the bin and back, which both share – an opt-in scope, and never further than the bin |
+| `gdrive.py` | copying and renaming a file and moving one into the bin and back, which both share – an opt-in scope, and every change one command from undone |
 | `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |
 | `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
@@ -90,16 +90,17 @@ them, generally available since 2026-09-30. What still needs Drive is writing a 
 shared with you; `drive.file` only to a file the app is authorized for (`isAppAuthorized`), so not
 to one made in the editor. So the token asks for `drive.readonly` (decided 2026-10-11).
 
-`copy`, `trash` and `untrash` write to Drive, so they need `drive.file`, asked for only by `auth.py
---files`. Measured on 2026-12-16 with a token holding it beside `drive.readonly`: a file made
-elsewhere copies into a folder made elsewhere, on a shared drive too, the copy then counts as the
-app's own, and trashing a file made elsewhere is refused. A token holding the whole `drive` scope
-trashes whatever its account could by hand.
+`copy`, `rename`, `trash` and `untrash` write to Drive, so they need `drive.file`, asked for only
+by `auth.py --files`. Measured on 2026-12-16 with a token holding it beside `drive.readonly`: a file
+made elsewhere copies into a folder made elsewhere, on a shared drive too, the copy then counts as
+the app's own, and trashing a file made elsewhere is refused. A token holding the whole `drive`
+scope changes whatever its account could by hand.
 
-No command deletes a file for good, moves, renames or shares one: `trash` moves a file into the bin,
-which keeps it for 30 days, and `untrash` brings it back where it was (decided 2026-12-16). Keep
-that a promise of the code, whatever the token allows – a command that does more is a decision for
-the maintainer, not a feature to slip in.
+No command deletes a file for good, moves or shares one, and every change it makes is one command
+from undone: `trash` moves a file into the bin, which keeps it for 30 days, and `untrash` brings it
+back where it was; `rename` prints the old name and the command that puts it back (both decided
+2026-12-16). Keep that a promise of the code, whatever the token allows – a command that does more
+is a decision for the maintainer, not a feature to slip in.
 
 ## Version naming reaches past the token
 

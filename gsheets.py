@@ -6,6 +6,7 @@ Usage:
   gsheets create <title>                      # create new spreadsheet, prints its URL
   gsheets copy   <file> <title>               # copy any file, prints the copy's URL –
                                               #   --into=<folder> places it, else beside it
+  gsheets rename <file> <title>               # a new name, printing the old one
   gsheets trash  <file>                       # into the bin, a folder with what it holds
   gsheets untrash <file>                      # back out of the bin, where it was – below
   gsheets info   <sheet>                      # spreadsheet title, tabs, sheet ids, grid sizes
@@ -223,14 +224,19 @@ so try this on a spreadsheet you can trash.
     the project changed since it was last pulled or pushed – an edit in the editor –
     unless --force; pull into another directory and merge instead.
 
-Copying and trashing – Drive's part, opt-in like Apps Script: `auth.py --files`
-adds `drive.file`, which writes only to files these tools made, while the
-token's read-only Drive access reads the rest. So `copy` takes any file you can
-open, into any folder you can add to, and `trash` reaches the tools' own files,
-measured; a token with the whole `drive` scope trashes anything its account
-could by hand. Nothing deletes for good, moves, renames or shares:
+Copying, renaming and trashing – Drive's part, opt-in like Apps Script: `auth.py
+--files` adds `drive.file`, which writes only to files these tools made, while
+the token's read-only Drive access reads the rest. So `copy` takes any file you
+can open, into any folder you can add to, while `rename` and `trash` reach the
+tools' own files – measured for `trash`; a token with the whole `drive` scope
+changes anything its account could by hand. Nothing deletes for good, moves or
+shares:
   • `copy` prints the copy's URL. Without --into=<folder>, an id or a folder's
     URL, it lands beside the original, measured.
+  • `rename` prints the old name and the command that puts it back. `info`
+    shows the old title for about 2 seconds after, measured. The Sheets API
+    renames a spreadsheet too – `updateSpreadsheetProperties` with a title,
+    measured – which reaches no document or folder.
   • `trash` moves a file into the bin, which keeps it for 30 days. A folder
     takes everything in it along – named on stderr before anything is sent, in
     a --dry-run too – and its contents follow within about 5 seconds, measured.
@@ -238,8 +244,9 @@ could by hand. Nothing deletes for good, moves, renames or shares:
     bin with it; anything trashed on its own before stays there. It refuses
     while the file's folder is in the bin too, since Drive would put it back at
     the drive's top level instead, measured.
-All three take any file – a document or a folder as much as a spreadsheet – and
-so does `gdocs`. In process they are `gdrive.copy()`, `trash()` and `untrash()`.
+All four take any file – a document or a folder as much as a spreadsheet – and
+so does `gdocs`. In process they are `gdrive.copy()`, `rename()`, `trash()` and
+`untrash()`.
 
 What `get` and `json` print, measured on a de_DE sheet – 0.125 formatted as a
 percentage, "=A1*2" below it, a date, the boolean TRUE:

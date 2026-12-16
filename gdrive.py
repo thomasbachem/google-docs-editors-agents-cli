@@ -1,19 +1,20 @@
-"""Copying a file, and moving one into the bin and back out – Drive's part of both CLIs.
+"""Copying and renaming a file, and moving one into the bin and back – Drive's part of both CLIs.
 
-The Sheets and Docs APIs make a file but never copy, trash or restore one, so these three go
+The Sheets and Docs APIs make a file but never copy, rename, trash or restore one, so these go
 through the Drive API, on an opt-in scope (`auth.py --files`): `drive.file`, which writes only
 to files these tools made, while the token's `drive.readonly` reads the rest. Measured with
 exactly that token: a file made elsewhere copies into a folder made elsewhere, the copy counts
 as the tools' own, and trashing the original is refused. A token holding the whole `drive`
-scope reaches every file its account could trash by hand.
+scope reaches every file its account could change by hand.
 
-Nothing here deletes for good, moves, renames or shares. `trash` moves a file into the bin,
-which keeps it for 30 days, and `untrash` brings it back where it was, so a mistake is one
-command from undone. A folder takes everything in it along, which `trash` names before it
-sends.
+Nothing here deletes for good, moves or shares, and every change is one command from undone.
+`trash` moves a file into the bin, which keeps it for 30 days, and `untrash` brings it back
+where it was. A folder takes everything in it along, which `trash` names before it sends.
+`rename` returns the old name, so renaming back undoes it.
 """
 
 import re
+import shlex
 import sys
 
 # Imported before anything of Google's, since `gauth` hides the warnings those print on import.
@@ -31,8 +32,8 @@ FIELDS = "id,name,mimeType,trashed,parents,driveId"
 # How many of a folder's items `trash` names before it sends – the count covers the rest.
 NAMED = 5
 
-COMMANDS = ("copy", "trash", "untrash")
-NEEDED = {"copy": 1}
+COMMANDS = ("copy", "rename", "trash", "untrash")
+NEEDED = {"copy": 1, "rename": 1}
 
 
 def api():
@@ -94,6 +95,23 @@ def copy(ref, title, into=None, svc=None, dry=False):
     made = send(svc.files().copy(fileId=file_id(ref), body=body,
                                  fields="id,name,webViewLink,parents,driveId", **SHARED), dry)
     return dict(made, folder=folder_name(svc, made))
+
+
+def rename(ref, title, svc=None, dry=False):
+    """Give a file or folder a new name: {file, old, already}.
+
+    `old` is the name it had, for renaming back. A file already under `title` is left as
+    it is, and nothing is sent.
+    """
+    if not title.strip():
+        raise ToolError("rename: the new name is empty – a file needs one")
+    svc = svc or api()
+    f = look(svc, ref)
+    done = {"file": f, "old": f.get("name"), "already": f.get("name") == title}
+    if not done["already"]:
+        sent(svc.files().update(fileId=f["id"], body={"name": title}, fields="id", **SHARED),
+             dry, f, "rename")
+    return done
 
 
 def contents(svc, folder):
@@ -183,6 +201,13 @@ def run_command(cmd, ref, args, into, dry, tool):
         print(made.get("webViewLink") or made.get("id"))
         where = f" into {made['folder']!r}" if made.get("folder") else ""
         print(f"copied{where} as {account() or 'unknown account'}", file=sys.stderr)
+    elif cmd == "rename":
+        done = rename(ref, args[0], dry=dry)
+        if done["already"]:
+            print(f"{done['old']!r} has that name already – nothing was sent")
+            return
+        print(f"renamed {done['old']!r} to {args[0]!r} – `{tool} rename {done['file'].get('id')} "
+              f"{shlex.quote(done['old'] or '')}` puts the old name back")
     elif cmd == "trash":
         done = trash(ref, dry=dry)
         name, fid = repr(done["file"].get("name")), done["file"].get("id")

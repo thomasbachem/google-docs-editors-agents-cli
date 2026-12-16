@@ -9,8 +9,9 @@ docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
 exist so the tools can report which Google account they act as. --scripts adds
 script.projects for `gsheets script-*`, opt-in because a token carrying it can
 rewrite the code that runs inside any spreadsheet the account can edit. --files
-adds drive.file for `copy`, `trash` and `untrash`, opt-in because a token
-carrying it can make files and move the ones it made into the bin.
+adds drive.file for `copy`, `rename`, `trash` and `untrash`, opt-in because a
+token carrying it can make files, and rename the ones it made or move them into
+the bin.
 
 A re-consent keeps every scope the current token holds, so it only ever adds –
 an option need not be repeated, and a token granted more than the defaults
@@ -20,7 +21,8 @@ drive.readonly is there for Drive file chips: writing one makes Google read the
 linked file, which it refuses without a Drive scope, and drive.file does not
 reach a file made in the editor (both measured – REFERENCE.md, "Smart chips").
 Read-only, by Google's description, the token can see every file in the account
-but delete, move or share none.
+but delete, move or share none; with --files it can also make files, and rename or
+bin the ones it made.
 """
 
 import base64
@@ -144,7 +146,7 @@ def warn_disabled_apis(creds, scripts=False):
         ("Docs", ("docs", "v1"), lambda s: s.documents().get(documentId=NO_SUCH_ID),
          "gdocs will fail on first use"),
         ("Drive", ("drive", "v3"), lambda s: s.files().get(fileId=NO_SUCH_ID),
-         "`copy`, `trash` and `untrash` will fail, and writing a Drive file chip through "
+         "`copy`, `rename`, `trash` and `untrash` will fail, and writing a Drive file chip through "
          "`batch` may – not measured with the API off"),
     ]
     if scripts:

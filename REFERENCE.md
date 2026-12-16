@@ -342,7 +342,7 @@ Every written chip showed the file's title. The 403 names all three scopes as ac
 `drive.file` passing the first column proves nothing about a file the app never touched – hence
 `drive.readonly`.
 
-## Copying and trashing files
+## Copying, renaming and trashing files
 
 Measured on 2026-12-16, in a folder made in the editor on a shared drive, the source a copy that
 Claude's Drive connector made, so not this app's:
@@ -360,6 +360,13 @@ Claude's Drive connector made, so not this app's:
 | Trashing a file already in the bin | accepted, nothing changes |
 | `files.get` on a shared drive's file without `supportsAllDrives` | HTTP 404 "File not found" |
 | A shared drive's top-level folder, read with `files.get` | named "Drive" – the drive's own name takes `drives.get`. My Drive's is named in the account's language |
+
+Renaming, measured the same day:
+
+| Sent | What happened |
+|---|---|
+| `files.update` with a new `name` | renamed – the Sheets API reports the old title for about 2 seconds more (1.8 and 1.6, measured), so a read straight after a `rename` may still show it |
+| `spreadsheets.batchUpdate` with `updateSpreadsheetProperties` and a `title` | the file renamed in Drive too, at once, on the Sheets scope alone – a spreadsheet only, since the Docs API has no such request |
 
 So `trash` reaches no further than the token's scope: `drive.file` keeps it to the files these
 tools made, the same limit the connector has. Read through the connector on the same account, a

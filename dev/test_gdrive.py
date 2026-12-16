@@ -97,10 +97,10 @@ class Files:
                 raise HttpError(httplib2.Response({"status": 500}),
                                 b'{"error": {"message": "Backend Error"}}')
             # Out of a folder still in the bin, Drive puts a file at the top, measured.
-            if not body["trashed"] and any(self.store.get(p, {}).get("trashed")
-                                           for p in f.get("parents", [])):
+            if body.get("trashed") is False and any(self.store.get(p, {}).get("trashed")
+                                                    for p in f.get("parents", [])):
                 f["parents"] = [f["driveId"]]
-            f["trashed"] = body["trashed"]
+            f.update(body)
             return {"id": fileId}
         return Req(run, body)
 
@@ -329,6 +329,34 @@ store = world()
 out, _ = run(gsheets, ["gsheets", "copy", "--dry-run", "S1", "Neu"], store)
 check("a dry-run copy prints the request and makes nothing",
       '"name": "Neu"' in out and "COPY" not in store, out[:80])
+
+store = world()
+out, _ = run(gsheets, ["gsheets", "rename", "S1", "Vorlage [2026-12-16]"], store)
+check("rename gives a file its new name", store["S1"]["name"] == "Vorlage [2026-12-16]"
+      and writes()[0][3] == {"name": "Vorlage [2026-12-16]"}, str(writes()))
+check("and prints the old one with the command that puts it back, quoted for the shell",
+      "renamed 'Vorlage' to 'Vorlage [2026-12-16]'" in out
+      and "`gsheets rename S1 Vorlage` puts the old name back" in out, out.strip())
+store["S2"]["name"] = "Haus 1 [alt]"
+out, _ = run(gsheets, ["gsheets", "rename", "S2", "Haus 1"], store)
+check("an old name holding spaces or brackets is quoted in that command",
+      "`gsheets rename S2 'Haus 1 [alt]'`" in out, out.strip())
+out, _ = run(gsheets, ["gsheets", "rename", "S2", "Haus 1"], store)
+check("a file already under the name is left as it is", not writes()
+      and "has that name already" in out, out.strip())
+run(gsheets, ["gsheets", "rename", "S2", "  "], store)
+check("an empty name is refused before any call", "empty" in str(LAST_EXIT) and not calls,
+      str(LAST_EXIT)[:60])
+run(gsheets, ["gsheets", "rename", "S2"], store)
+check("and so is no name at all", "expected 1 argument" in str(LAST_EXIT) and not calls,
+      str(LAST_EXIT)[:60])
+run(gsheets, ["gsheets", "rename", "OTHER", "Neu"], store)
+check("a file this token may not write is refused with the reason for rename too",
+      "rename: 'Fremd' was not made by these tools" in str(LAST_EXIT), str(LAST_EXIT)[:80])
+store = world()
+out, _ = run(gdocs, ["gdocs", "rename", "--dry-run", "S1", "Neu"], store)
+check("gdocs renames too, and a dry run sends nothing",
+      '"name": "Neu"' in out and store["S1"]["name"] == "Vorlage", out[:60])
 
 store = world()
 out, _ = run(gdocs, ["gdocs", "trash", "https://docs.google.com/document/d/S2/edit"], store)

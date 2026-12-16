@@ -9,7 +9,7 @@ task, and none of them exists through the API. These are the API.
   start and answer their comments
 - `gdocs` – create, read and edit documents, or propose the edits as suggestions, export a tab as
   PDF or PNG with its page count, and read, start and answer their comments
-- both – copy any file, and move one into the bin and back, on an opt-in scope
+- both – copy and rename any file, and move one into the bin and back, on an opt-in scope
 
 Two of the Google Docs editors, over their official APIs, sharing one OAuth client and one token –
 several ranges per call against a quota that counts calls, and every trap in the docs measured
@@ -21,9 +21,9 @@ The token reads the whole **Drive**, read-only, for file chips: writing a chip t
 makes Google read that file, and `drive.file` – the narrower scope – reaches only files the app is
 authorized for, which a file made in the editor is not (both measured). By Google's description a
 read-only token can delete, move or share nothing – but it can read every file in the account, so
-treat `token.json` as that. Copying a file and trashing one are opt-in (**Copying and trashing**
-below), and no command deletes for good, moves, renames or shares. Comments need no Drive scope at
-all.
+treat `token.json` as that. Copying, renaming and trashing a file are opt-in (**Copying, renaming
+and trashing** below), and no command deletes for good, moves or shares. Comments need no Drive
+scope at all.
 
 Run either bare for its usage text – the command reference, naming the traps each API hides:
 locale parsing, link normalization, index shift. Both are also Python modules, the cheaper path for
@@ -137,21 +137,23 @@ rewrite the original's code. A new project runs in its spreadsheet's time zone, 
 default is New York's (measured). The API deletes no project, so try it on a throwaway spreadsheet,
 which `gsheets trash` bins afterwards on a token with `--files`.
 
-## Copying and trashing
+## Copying, renaming and trashing
 
-Drive's part, the same three commands in `gsheets` and `gdocs`:
+Drive's part, the same four commands in `gsheets` and `gdocs`:
 
-- `gsheets copy <file> <title> [--into=<folder>]` copies any file you can open – a template, say –
-  into a folder, or beside the original, and prints the copy's URL.
+- `gsheets copy <file> <title> [--into=<folder>]` copies any file you can open – a template,
+  say – into a folder, or beside the original, and prints the copy's URL.
+- `gsheets rename <file> <title>` gives a file a new name, printing the old one and the command
+  that puts it back.
 - `gsheets trash <file>` moves a file into the bin, which keeps it for 30 days. A folder goes with
   everything in it, which the command names before anything is sent.
 - `gsheets untrash <file>` brings it back where it was.
 
-Nothing deletes for good, moves, renames or shares. The scope is opt-in, `auth.py --files`:
-`drive.file`, which writes only to files these tools made, so `trash` reaches those alone – the way
-Claude's Drive connector trashes only what it made – while the read-only Drive scope reads the rest,
-so `copy` takes any file into any folder you can add to (measured). A token holding the whole
-`drive` scope trashes whatever its account could by hand.
+Nothing deletes for good, moves or shares. The scope is opt-in, `auth.py --files`: `drive.file`,
+which writes only to files these tools made, so `rename` and `trash` reach those alone – the way
+Claude's Drive connector changes only what it made – while the read-only Drive scope reads the
+rest, so `copy` takes any file into any folder you can add to (measured). A token holding the
+whole `drive` scope changes whatever its account could by hand.
 
 ## Setup
 
@@ -167,9 +169,9 @@ owns. Then enable all three APIs:
 
 - https://console.cloud.google.com/apis/library/sheets.googleapis.com
 - https://console.cloud.google.com/apis/library/docs.googleapis.com
-- https://console.cloud.google.com/apis/library/drive.googleapis.com – for `copy`, `trash` and
-  `untrash`, and at most for writing Drive file chips through `batch`, not measured with it off;
-  everything else works without it, and `auth.py` warns when it is off
+- https://console.cloud.google.com/apis/library/drive.googleapis.com – for `copy`, `rename`,
+  `trash` and `untrash`, and at most for writing Drive file chips through `batch`, not measured
+  with it off; everything else works without it, and `auth.py` warns when it is off
 - https://console.cloud.google.com/apis/library/script.googleapis.com – only for `gsheets script-*`,
   which also needs `auth.py --scripts` (**Apps Script** below)
 
@@ -318,7 +320,7 @@ Personal means per-person, not per-machine. Copying your own token into a cloud 
 own agent is not sharing it, and is what lets Cowork run these at all. The scope list says what is
 at stake: `spreadsheets`, `documents`, `drive.readonly`, `openid`, `userinfo.email` – a token that
 escapes reads every file in the account's Drive and can edit any spreadsheet or document in it, and
-with `--files` makes files and trashes the ones it made.
+with `--files` makes files, and renames or trashes the ones it made.
 Handing the pair to another
 person is the line, not moving them off this disk.
 
