@@ -76,9 +76,10 @@ class FakeCookies:
     def __init__(self, token="TOK", page_status=200, write_status=200, landed=None):
         self.token, self.page_status, self.write_status = token, page_status, write_status
         self.landed = landed   # where a redirect ended, when not on the page asked for
-        self.posts = []
+        self.posts, self.pages = [], []
 
-    def get(self, url, timeout=None):
+    def get(self, url, params=None, timeout=None):
+        self.pages.append(params)
         body = '...,"info_params":{"token":"%s"},...' % self.token if self.token else "<html>"
         return Resp(self.page_status, body, self.landed or url)
 
@@ -110,6 +111,14 @@ def expect_error(fn):
 
 
 print("=== gversions (fake HTTP) ===")
+
+# A throwaway token from the start: naming reads its account, and the checkout's own
+# token.json must never be what a test reads.
+WHO = "t@example.com"
+fd, path = tempfile.mkstemp(suffix=".json")
+with os.fdopen(fd, "w") as f:
+    json.dump({"email": WHO, "email_source": "id_token"}, f)
+gauth.TOKEN = path
 
 # --- listing --------------------------------------------------------------------
 with wired(FakeOAuth()):
@@ -191,6 +200,9 @@ check("it names the current revision", cookies.posts[-1]["fields"]["rev"] == "32
       str(cookies.posts[-1]["fields"]))
 check("the label rides along", cookies.posts[-1]["fields"]["name"] == "Checkpoint")
 check("the write carries the page token", cookies.posts[-1]["params"]["token"] == "TOK")
+check("the page and the write both name the token's account, not the profile's first one",
+      cookies.pages[-1] == {"authuser": WHO} and cookies.posts[-1]["params"]["authuser"] == WHO,
+      f"{cookies.pages[-1]} {cookies.posts[-1]['params']}")
 check("a new name counts one more in use – the history held one", used == 2, str(used))
 
 cookies = FakeCookies()

@@ -2,7 +2,7 @@
 """Minimal Google Sheets CLI, authorized via auth.py (token.json beside this script).
 
 Usage:
-  gsheets whoami                              # which Google account this token belongs to
+  gsheets whoami                              # the token's Google account, and any others here
   gsheets create <title>                      # create new spreadsheet, prints its URL
   gsheets copy   <file> <title>               # copy any file, prints the copy's URL –
                                               #   --into=<folder> places it, else beside it
@@ -68,6 +68,9 @@ Usage:
 --dry-run prints the request a writing command would send, and sends nothing.
 Reads still happen, so what it prints is what would really go over the wire.
 Its sibling `gdocs` does the same for Google Docs, off the same token.
+GAPI_ACCOUNT=<address> before a command runs it as another Google account
+authorized here – `whoami` lists them, and an error for a file this account
+cannot see or open names the others.
 
 Without a subprocess – every command is a `Client` method, and a process start
 costs ~0.3s, which dominates once a script makes dozens of calls:
@@ -175,9 +178,10 @@ prints), and an empty label clears the name of the version `--rev` names – nev
 the current one by default. Naming has no API – the editor does it from the
 browser's session – so `name-version` borrows the signed-in session of the Chrome
 profile signed in as the token's account, `Default` when none is (never Chrome
-Beta's), and runs on macOS only; elsewhere it says so. See REFERENCE.md
-("Version history") for what was measured, and AGENTS.md for why this one command
-reaches past the token. Caps: 15 named versions a spreadsheet, 40 a document –
+Beta's), acting as the token's account among those signed in there, and runs on
+macOS only; elsewhere it says so. See REFERENCE.md ("Version history") for what
+was measured, and AGENTS.md for why this one command reaches past the token.
+Caps: 15 named versions a spreadsheet, 40 a document –
 each naming prints the count in use, and spending the last one warns. A long
 history comes back in part, measured, and `versions` says from which revision.
 
@@ -447,8 +451,8 @@ import gexport
 import gscripts
 import gversions
 from gauth import (DryRun, RetryingRequest, ToolError, account, as_int, credentials,
-                   http_error_message, load_json, network_failure, project, send,
-                   split_flags)
+                   http_error_message, load_json, network_failure, other_accounts, project,
+                   send, split_flags)
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
@@ -1895,6 +1899,9 @@ def dispatch():
         proj = project()
         if proj:
             print(f"project: {proj}")
+        others = other_accounts()
+        if others:
+            print(f"also authorized: {', '.join(others)} – GAPI_ACCOUNT=<address> picks one")
         return
 
     if len(argv) < 3:

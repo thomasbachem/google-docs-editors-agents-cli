@@ -8,6 +8,7 @@ first refresh. Nothing here touches the network or the real token.
 
 import json
 import os
+import shlex
 import socket
 import stat
 import sys
@@ -22,6 +23,7 @@ import io  # noqa: E402
 from googleapiclient.errors import HttpError  # noqa: E402
 
 import gauth  # noqa: E402
+from google.auth.exceptions import RefreshError  # noqa: E402
 
 fails = []
 
@@ -45,7 +47,12 @@ class FakeCreds:
     def from_authorized_user_info(data):
         return FakeCreds(data, FakeCreds.start_valid)
 
+    refuse = False
+
     def refresh(self, request):
+        if FakeCreds.refuse:
+            raise RefreshError("invalid_grant: Token has been expired or revoked.",
+                               {"error": "invalid_grant"})
         FakeCreds.refreshed = True
         self.valid = True
 
@@ -906,6 +913,148 @@ check("a POST whose connection was refused, so never sent, is still retried",
 count, outcome = sent("POST", 503, 200)
 check("a POST answered with a 503 – an answer, not a silence – is still retried",
       (count, outcome) == (2, "ok"), f"{count}x {outcome}")
+
+print("\n--- GAPI_ACCOUNT: a token per account ---")
+home = tempfile.mkdtemp()
+gauth.TOKEN = os.path.join(home, "token.json")
+gauth.SECRETS = os.path.join(home, "client_secret.json")
+for path, body in ((gauth.TOKEN, {"email": "a@example.com", "token": "old", "refresh_token": "r"}),
+                   (os.path.join(home, "token.b@example.com.json"),
+                    {"email": "b@example.com", "token": "old", "refresh_token": "r"}),
+                   (gauth.SECRETS, {"installed": {"project_id": "first"}}),
+                   (os.path.join(home, "client_secret.b@example.com.json"),
+                    {"installed": {"project_id": "second"}})):
+    with open(path, "w") as f:
+        json.dump(body, f)
+
+
+def picked(name, new=False):
+    """token_path() with GAPI_ACCOUNT set to `name` – the file's name, or the refusal."""
+    os.environ["GAPI_ACCOUNT"] = name
+    try:
+        return os.path.basename(gauth.token_path(new=new))
+    except gauth.ToolError as err:
+        return f"refused: {err}"
+    finally:
+        os.environ.pop("GAPI_ACCOUNT", None)
+
+
+os.environ.pop("GAPI_ACCOUNT", None)
+check("unset, the default token is the one", gauth.token_path() == gauth.TOKEN)
+check("an account picks its own token, whatever the case it is written in",
+      picked("B@Example.com") == "token.b@example.com.json", picked("B@Example.com"))
+check("the default token's own account needs no second file", picked("a@example.com") ==
+      "token.json", picked("a@example.com"))
+said = picked("c@example.com")
+check("an account with no token is refused, naming those there are and the consent to run",
+      "a@example.com, b@example.com" in said and "GAPI_ACCOUNT=c@example.com" in said
+      and "auth.py" in said, said[:120])
+check("but names the file a first consent writes", picked("c@example.com", new=True) ==
+      "token.c@example.com.json", picked("c@example.com", new=True))
+for bad in ("../token", "b", "b@example.com/../x"):
+    check(f"{bad!r} is refused as no address, so no path gets into a file name",
+          "no email address" in picked(bad), picked(bad)[:60])
+
+check("a consent's token goes to the account's own file, the default one's to token.json, "
+      "a new account's beside it",
+      [os.path.basename(gauth.token_file(e)) for e in ("B@example.com", "a@example.com",
+                                                        "c@example.com")]
+      == ["token.b@example.com.json", "token.json", "token.c@example.com.json"])
+try:
+    gauth.token_file("../x")
+    said = ""
+except gauth.ToolError as err:
+    said = str(err)
+check("and an address that is none never becomes a file name", "no address" in said, said[:60])
+
+os.environ["GAPI_ACCOUNT"] = "b@example.com"
+FakeCreds.start_valid, FakeCreds.refreshed = False, False
+gauth.credentials()
+own = json.load(open(os.path.join(home, "token.b@example.com.json")))
+check("a refresh is written back to the account's own token, not the default one",
+      own["token"] == "fresh" and own["email"] == "b@example.com"
+      and json.load(open(gauth.TOKEN))["token"] == "old", own["token"])
+check("an account's own client is the one in use", gauth.project() == "second", gauth.project())
+check("and the others are named as what GAPI_ACCOUNT can switch to",
+      gauth.other_accounts() == ["a@example.com"], str(gauth.other_accounts()))
+os.environ["GAPI_ACCOUNT"] = "a@example.com"
+check("an account without a client of its own uses the default one", gauth.project() == "first",
+      gauth.project())
+
+
+def answered(status, message):
+    resp = type("R", (), {"status": status, "reason": "x"})()
+    return gauth.http_error_message(HttpError(resp, json.dumps(
+        {"error": {"message": message}}).encode()))
+
+
+check("a file this account cannot find names the other accounts that may",
+      answered(404, "File not found: X.").endswith("GAPI_ACCOUNT=b@example.com"),
+      answered(404, "File not found: X."))
+check("and so does a file it may not open",
+      "GAPI_ACCOUNT=b@example.com" in answered(403, "The caller does not have permission"))
+check("but not an API switched off, which no other account mends",
+      "GAPI_ACCOUNT" not in answered(403, "Sheets API has not been used in project 1 before"))
+os.environ.pop("GAPI_ACCOUNT", None)
+
+print("\n--- a token Google will no longer refresh ---")
+
+
+def refreshed_as(name):
+    """credentials() for an expired token Google refuses to refresh, under GAPI_ACCOUNT=name."""
+    if name:
+        os.environ["GAPI_ACCOUNT"] = name
+    FakeCreds.start_valid, FakeCreds.refuse = False, True
+    try:
+        gauth.credentials()
+        return None
+    except Exception as err:
+        return err
+    finally:
+        FakeCreds.refuse = False
+        os.environ.pop("GAPI_ACCOUNT", None)
+
+
+err = refreshed_as("")
+check("a refused refresh ends in one line with Google's reason and the consent to run, "
+      "not a traceback", isinstance(err, gauth.ToolError) and "invalid_grant" in str(err)
+      and "GAPI_ACCOUNT" not in str(err), str(err))
+line = str(err).splitlines()[-1] if err else ""
+check("as a line a shell takes whole: this interpreter on auth.py, a space in the path quoted",
+      shlex.split(line) == [sys.executable, os.path.join(gauth.HERE, "auth.py")], line)
+err = refreshed_as("b@example.com")
+check("naming the account's own consent where GAPI_ACCOUNT picked one",
+      isinstance(err, gauth.ToolError) and "GAPI_ACCOUNT=b@example.com " in str(err), str(err))
+os.environ["GAPI_ACCOUNT"] = "b@example.com"
+try:
+    gauth.require_scope("https://example.com/missing", "Drive file", how="--files")
+    said = ""
+except gauth.ToolError as missing:
+    said = str(missing)
+os.environ.pop("GAPI_ACCOUNT", None)
+words = shlex.split(said.split("Run  ")[1].split("  once")[0]) if "Run  " in said else []
+check("and a missing scope names the consent of the account in use, not the default one",
+      words[:1] == ["GAPI_ACCOUNT=b@example.com"] and words[-2:][0].endswith("auth.py")
+      and words[-1] == "--files", said)
+count, err = sent("GET", RefreshError("invalid_grant: Token has been expired or revoked."))
+check("a refresh refused mid-run, inside a request, ends the same way",
+      isinstance(err, gauth.ToolError) and "Consent again" in str(err) and count == 1,
+      f"{count}x {err}")
+count, err = sent("GET", RefreshError("Internal Failure", retryable=True))
+check("but a refresh Google marks retryable – its endpoint's failure – asks for a retry, "
+      "not a consent", isinstance(err, gauth.ToolError) and "try again" in str(err)
+      and "Consent" not in str(err), str(err))
+
+nested = os.path.join(tempfile.mkdtemp(), "[x] checkout")
+os.makedirs(nested)
+for name, address in (("token.json", "a@example.com"), ("token.b@example.com.json",
+                                                        "b@example.com")):
+    with open(os.path.join(nested, name), "w") as f:
+        json.dump({"email": address}, f)
+held, gauth.TOKEN = gauth.TOKEN, os.path.join(nested, "token.json")
+check("a checkout under a directory named with [ still finds every account's token",
+      gauth.known_accounts() == ["a@example.com", "b@example.com"], str(gauth.known_accounts()))
+gauth.TOKEN = held
 
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

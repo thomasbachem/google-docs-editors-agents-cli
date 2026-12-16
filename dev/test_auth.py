@@ -2,8 +2,8 @@
 """Exercise auth.py's branches with a faked OAuth flow – no browser, no network.
 
 Covers the cases that are otherwise only reachable by actually re-authorizing,
-including the refusal that protects the token when the consent lands on a
-different Google account.
+including a consent landing on a different Google account, which must add that
+account beside the token rather than replace it.
 """
 
 import atexit
@@ -115,9 +115,13 @@ class FakeFlow:
 
 
 def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_source,
-             client={"installed": {}}, argv=()):
+             client={"installed": {}}, argv=(), account="", read="token.json", inspect=None):
+    """One consent, faked. `account` sets GAPI_ACCOUNT, `read` names the token file checked,
+    and `inspect` is called with the checkout's directory before it is removed."""
     ASKED.clear()
     saved_argv, sys.argv = sys.argv, ["auth.py", *argv]
+    if account:
+        os.environ["GAPI_ACCOUNT"] = account
     d = tempfile.mkdtemp(dir=SCRATCH)
     shutil.copy(SRC, os.path.join(d, "auth.py"))
     shutil.copy(GAUTH, os.path.join(d, "gauth.py"))
@@ -146,10 +150,14 @@ def run_case(name, prior_token, id_token, expect_exit, expect_email, expect_sour
         SAID[:] = [str(e.code)]
     finally:
         sys.argv = saved_argv
+        os.environ.pop("GAPI_ACCOUNT", None)
         sys.path.remove(d)
         sys.modules.pop("auth", None)
         sys.modules.pop("gauth", None)
 
+    if inspect:
+        inspect(d)
+    tok = os.path.join(d, read)
     got = json.load(open(tok)) if os.path.exists(tok) else {}
     mode = oct(os.stat(tok).st_mode & 0o777) if os.path.exists(tok) else "-"
     ok = (
@@ -177,9 +185,24 @@ run_case("fresh auth, id_token present",
          None, jwt("a@b.de"), 0, "a@b.de", "id_token")
 run_case("re-auth, same account",
          {"email": "a@b.de", "email_source": "id_token"}, jwt("a@b.de"), 0, "a@b.de", "id_token")
-run_case("re-auth, different account -> REFUSE, token kept",
-         {"email": "a@b.de", "email_source": "id_token"}, jwt("evil@corp.com"), 1,
+run_case("re-auth, different account -> token.json kept",
+         {"email": "a@b.de", "email_source": "id_token"}, jwt("evil@corp.com"), 0,
          "a@b.de", "id_token")
+run_case("and the other account kept beside it, under its own address",
+         {"email": "a@b.de", "email_source": "id_token"}, jwt("evil@corp.com"), 0,
+         "evil@corp.com", "id_token", read="token.evil@corp.com.json")
+run_case("the account a re-consent offers first is the token's own",
+         {"email": "a@b.de", "email_source": "id_token"}, jwt("a@b.de"), 0, "a@b.de", "id_token")
+ok = FakeFlow.last_kwargs.get("login_hint") == "a@b.de"
+print(f"  {'ok  ' if ok else 'FAIL'} through a login hint  {FakeFlow.last_kwargs}")
+if not ok:
+    fails.append("login hint on re-consent")
+run_case("a first consent offers no account – there is none to offer", None, jwt("a@b.de"),
+         0, "a@b.de", "id_token")
+ok = "login_hint" not in FakeFlow.last_kwargs
+print(f"  {'ok  ' if ok else 'FAIL'} so it passes no hint  {FakeFlow.last_kwargs}")
+if not ok:
+    fails.append("no login hint on a first consent")
 run_case("no id_token returned -> keep prior, do not blank",
          {"email": "a@b.de", "email_source": "id_token"}, None, 0, "a@b.de", "inferred")
 run_case("inferred -> attested upgrade",
@@ -236,6 +259,45 @@ run_case("re-auth with --files", None, jwt("a@b.de"), 0, "a@b.de", "id_token",
 asked("--files adds drive.file beside the read-only Drive scope, and only when named",
       DRIVE + ".file" in ASKED and DRIVE + ".readonly" in ASKED and SCRIPTS not in ASKED,
       str(ASKED))
+
+print("\n=== auth.py: a second account, GAPI_ACCOUNT ===")
+SEEN = {}
+
+
+def look(d):
+    SEEN.clear()
+    SEEN.update({f: json.load(open(os.path.join(d, f))) for f in os.listdir(d)
+                 if f.endswith(".json") and f != "auth.json"})
+
+
+first = {"email": "a@b.de", "email_source": "id_token", "token": "first"}
+run_case("a second account gets a token of its own", first, jwt("c@b.de"), 0, "c@b.de",
+         "id_token", account="c@b.de", read="token.c@b.de.json", inspect=look)
+asked("leaving the first account's token as it was",
+      SEEN.get("token.json", {}).get("token") == "first", str(SEEN.get("token.json")))
+asked("Google offers the account GAPI_ACCOUNT names first, through a login hint",
+      FakeFlow.last_kwargs.get("login_hint") == "c@b.de", str(FakeFlow.last_kwargs))
+run_case("a consent landing on another account than GAPI_ACCOUNT names keeps that account",
+         first, jwt("x@b.de"), 0, "x@b.de", "id_token", account="c@b.de",
+         read="token.x@b.de.json", inspect=look)
+asked("writing nothing for the named one, and leaving the first as it was",
+      "token.c@b.de.json" not in SEEN and SEEN.get("token.json", {}).get("token") == "first",
+      str(sorted(SEEN)))
+run_case("the default token's own account re-consents into token.json", first, jwt("a@b.de"),
+         0, "a@b.de", "id_token", account="a@b.de")
+given = os.path.join(SCRATCH, "client_secret_42.apps.googleusercontent.com.json")
+with open(given, "w") as f:
+    json.dump({"installed": {"project_id": "theirs"}}, f)
+run_case("a client named under GAPI_ACCOUNT becomes that account's own", first, jwt("c@b.de"),
+         0, "c@b.de", "id_token", account="c@b.de", read="token.c@b.de.json", argv=[given],
+         inspect=look)
+asked("leaving the default client as it was",
+      SEEN.get("client_secret.c@b.de.json", {}).get("installed", {}).get("project_id")
+      == "theirs" and SEEN.get("client_secret.json") == {"installed": {}},
+      str({k: v for k, v in SEEN.items() if k.startswith("client")}))
+run_case("an address that is none is refused before any consent", None, jwt("a@b.de"), 1,
+         None, None, account="../x")
+asked("saying why", not ASKED and "no email address" in SAID[0], SAID[0][:60])
 
 print("\n=== auth.py: adopting the downloaded client ===")
 

@@ -24,9 +24,10 @@ things:
   and some environments do not carry that directory on `PATH` - a plain `bash -c` reads
   neither `.profile` nor `.bashrc`. Try `~/.local/bin/gsheets whoami`, and if that
   answers, keep calling it from there. Do not retry the bare name and quietly give up.
-- **`no token.json`** means installed but not authorized. Only the person whose Google
-  account it is can fix that, by running `python3 auth.py` in the checkout and completing
-  a browser consent. Do not go looking for credentials.
+- **`no token.json`**, or `no token for <address>`, means installed but not authorized
+  for that account, and a refused token says so too. Only the person whose Google account
+  it is can fix that, by running the command the message names and completing a browser
+  consent. Do not go looking for credentials.
 
 ## If it really is not installed
 
@@ -80,6 +81,9 @@ Either command:
   sheet displays: `get --formulas` gives the grid as typed, `--unformatted` the raw
   numbers, and `cells` what else a cell holds - validation, links, real errors - keyed by
   address with `--a1`.
+- **Several Google accounts can be authorized.** `gsheets whoami` lists them, and
+  `GAPI_ACCOUNT=<address>` before a command acts as another one. A file that answers 404
+  or 403 may belong to another account - the error names the ones worth trying.
 - **`--dry-run` prints the request and sends nothing.** Reads still happen, so what it
   prints is what would really go over the wire. Worth a call before anything large.
 - **Spend calls, not requests.** Both quotas count calls. `get`, `json` and `cells` take

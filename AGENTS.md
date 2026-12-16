@@ -1,9 +1,10 @@
 # Working on this repo
 
-Two CLIs over the Google Sheets and Docs APIs, comment threads included. `README.md`
-covers setup and credentials, `REFERENCE.md` the measured behaviour of the APIs. Adding Slides or
-Forms is a scope in `auth.py`, a module beside these two, and one browser consent for everybody
-already installed – `require_scope` prints that instead of Google's 403.
+Two CLIs over the Google Sheets and Docs APIs, comment threads included, with Drive's copy, rename
+and bin beside them, and a token per Google account. `README.md` covers setup and credentials,
+`REFERENCE.md` the measured behaviour of the APIs. Adding Slides or Forms is a scope in `auth.py`, a
+module beside these two, and one browser consent for everybody already installed – `require_scope`
+prints that instead of Google's 403.
 Run `gsheets` or `gdocs` bare for the usage text – the reference for what these APIs get wrong,
 and worth reading before you add a flag.
 
@@ -23,7 +24,7 @@ and worth reading before you add a flag.
 | `gdrive.py` | copying and renaming a file and moving one into the bin and back, which both share – an opt-in scope, and every change one command from undone |
 | `gchrome.py` | macOS Chrome cookie access, for `name-version` only – the one place the tools reach past the token |
 | `auth.py` | one-time browser consent |
-| `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared |
+| `token.json`, `client_secret.json` | credentials, mode 600 – never tracked, never shared; a further account's carry its address, `token.<address>.json`, picked by `GAPI_ACCOUNT` |
 | `scratch.local` | your own scratch surface ids, untracked – see **Leave the scratch surfaces empty** |
 | `install` | symlink `gsheets` and `gdocs` onto `PATH` |
 | `REFERENCE.md` | measured API behaviour, the in-process API, the environment variables |
@@ -101,6 +102,15 @@ from undone: `trash` moves a file into the bin, which keeps it for 30 days, and 
 back where it was; `rename` prints the old name and the command that puts it back (both decided
 2026-12-16). Keep that a promise of the code, whatever the token allows – a command that does more
 is a decision for the maintainer, not a feature to slip in.
+
+## Every user brings their own OAuth client
+
+One client shared by every user, its JSON shipped in the repo, was weighed and declined
+(2026-12-16). Past 100 users Google needs it verified – the Sheets and Docs scopes count as
+sensitive, and `drive.readonly`, which file chips and `export` need, as restricted, which adds a
+paid security assessment every year. All users would also draw on one project's per-minute quota,
+and one user's misuse could suspend the project for all. So each user's Cloud project and client
+stay their own – README, "Setup".
 
 ## Version naming reaches past the token
 

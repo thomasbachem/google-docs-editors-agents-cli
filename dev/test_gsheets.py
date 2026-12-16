@@ -2245,7 +2245,8 @@ try:
     check("without the scope the commands name the auth.py option that adds it", False)
 except gauth.ToolError as err:
     check("without the scope the commands name the auth.py option that adds it",
-          "auth.py --scripts" in str(err), str(err)[:80])
+          "auth.py" in str(err) and str(err).split("  once")[0].endswith("--scripts"),
+          str(err)[:80])
 
 print("\nFAILURES:", fails if fails else "none")
 sys.exit(1 if fails else 0)

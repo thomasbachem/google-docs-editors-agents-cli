@@ -1,8 +1,14 @@
 # Credentials. Personal, mode 600, and the reason a copy of this repo still needs
 # its own Google Cloud project – see README, "Credentials".
 client_secret.json
+client_secret.json.bak
 token.json
 token.json.bak
+# A further account's, picked by GAPI_ACCOUNT – see README, "A second account".
+client_secret.*.json
+client_secret.*.json.bak
+token.*.json
+token.*.json.bak
 
 # The Cloud project id backing the OAuth client: one per person.
 .project

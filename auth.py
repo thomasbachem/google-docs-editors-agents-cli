@@ -4,6 +4,10 @@
 
     python3 auth.py [--scripts] [--files] [path-to-the-downloaded-client-json]
 
+GAPI_ACCOUNT=<address> before it consents another Google account, Google offering
+that one first, into token.<address>.json beside token.json – README, "A second
+account". Whichever account the consent picks keeps its own token.
+
 Scopes: spreadsheets and documents (read/write the contents of sheets and
 docs), drive.readonly, plus openid + userinfo.email, which are identity-only and
 exist so the tools can report which Google account they act as. --scripts adds
@@ -42,8 +46,6 @@ from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError  # noqa
 from googleapiclient.discovery import build  # noqa: E402
 from googleapiclient.errors import HttpError  # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-TOKEN = os.path.join(HERE, "token.json")
 DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
 # Google's own name for a downloaded OAuth client, so this matches little else.
 CLIENT_GLOB = "client_secret_*.apps.googleusercontent.com.json"
@@ -179,13 +181,19 @@ def warn_disabled_apis(creds, scripts=False):
 
 
 def main():
-    secrets = os.path.join(HERE, "client_secret.json")
     options = [a for a in sys.argv[1:] if a.startswith("--")]
     unknown = [o for o in options if o not in OPTIONAL]
     if unknown:
         sys.exit(f"unknown option {unknown[0]} – the ones there are: {', '.join(OPTIONAL)}")
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
     given = paths[0] if paths else ""
+    try:
+        name = gauth.chosen_account()
+    except gauth.ToolError as err:
+        sys.exit(str(err))
+    token = gauth.token_path(new=True)
+    # A client named for an account is that account's own, the default one left as it is.
+    secrets = gauth.for_account(gauth.SECRETS, name) if name and given else gauth.secrets_path()
     if (given or not os.path.exists(secrets)) and not adopt_client(secrets, given):
         sys.exit(
             f"missing {secrets}\n"
@@ -212,13 +220,12 @@ def main():
         )
 
     previous, held = "", []
-    if os.path.exists(TOKEN):
+    if os.path.exists(token):
         try:
-            old = json.load(open(TOKEN))
+            old = json.load(open(token))
             previous, held = old.get("email", ""), old.get("scopes") or []
         except Exception:
             pass
-        shutil.copy2(TOKEN, TOKEN + ".bak")
 
     # A consent grants exactly what it asks for, so asking for the defaults alone would
     # silently take back whatever else this token holds – a broader Drive scope, say.
@@ -227,21 +234,29 @@ def main():
     scopes = wanted + kept
     if kept:
         print(f"Keeping what this token holds beyond the defaults: {', '.join(kept)}\n"
-              f"(delete {TOKEN} first to narrow it).")
+              f"(delete {token} first to narrow it).")
 
     # An agent driving this sees the command stop producing output and has to decide
     # whether it hung. Say that the wait is the design, and how long it lasts.
     print(f"Opening browser consent. This waits for you to finish in the browser – up to\n"
           f"{CONSENT_TIMEOUT // 60} minutes. It is not stuck, and nothing is written until you are done.")
-    if previous:
-        print(f"Sign in as {previous} – the account the existing sheets belong to.")
+    hint = name or previous
+    if hint:
+        print(f"Google offers {hint} first. Any account picked instead gets a token of its\n"
+              f"own, and no other account's token is touched.")
 
     flow = InstalledAppFlow.from_client_secrets_file(secrets, scopes)
+    untouched = (f"{token} is exactly as it was" if os.path.exists(token)
+                 else f"no {os.path.basename(token)} was written")
     try:
-        creds = flow.run_local_server(port=0, timeout_seconds=CONSENT_TIMEOUT)
+        # The hint selects that account in Google's chooser, or fills in its address.
+        creds = flow.run_local_server(port=0, timeout_seconds=CONSENT_TIMEOUT,
+                                      **({"login_hint": hint} if hint else {}))
     except WSGITimeoutError:
         sys.exit(f"\nno consent within {CONSENT_TIMEOUT // 60} minutes, so nothing was changed –\n"
-                 f"{TOKEN} is exactly as it was. Re-run when you can finish the browser step.")
+                 f"{untouched}. Re-run when you can finish the browser step. A consent screen\n"
+                 f"saying the app is restricted to its organization means this account needs\n"
+                 f"a client of its own – README, \"A second account\".")
     except Exception as err:
         # The one call in there that needs the network is the last, trading the
         # consent for a token – so the browser step went through
@@ -249,36 +264,42 @@ def main():
         if dead is None:
             raise
         sys.exit(f"\n{dead}\nThe consent went through, but not the token exchange after it, so\n"
-                 f"nothing was changed – {TOKEN} is exactly as it was. Re-run once online.")
+                 f"nothing was changed – {untouched}. Re-run once online.")
     email = email_from_id_token(getattr(creds, "id_token", None))
     from_claim = bool(email)
 
-    if previous and email and email != previous:
-        # Writing this token would silently point the tool at a different Drive,
-        # leaving every existing spreadsheet unreachable.
-        sys.exit(
-            f"\nREFUSED: authorized as {email}, but the previous token was {previous}.\n"
-            f"token.json is unchanged. Re-run and pick {previous}, or delete\n"
-            f"{TOKEN} first if the switch is intentional."
-        )
-
-    if not email and previous:
-        # No id_token came back; keep what we knew rather than blanking it out.
-        print(
-            f"note: Google returned no email claim – keeping {previous} on record.",
-            file=sys.stderr,
-        )
-        email = previous
+    if email:
+        # Each account's token goes in its own file, so a consent landing on another
+        # account than the one offered adds that account rather than replacing a token –
+        # the existing sheets stay reachable through the one they belong to.
+        try:
+            target = gauth.token_file(email)
+        except gauth.ToolError as err:
+            sys.exit(str(err))
+        if hint and email.lower() != hint.lower():
+            print(f"note: the consent was for {email}, not {hint} – kept as {email}'s "
+                  f"token, {hint}'s left as it was.", file=sys.stderr)
+    else:
+        # No id_token came back, so whose consent this was is unknown: it goes where it
+        # was meant to, keeping what we knew rather than blanking it out.
+        target, email = token, previous or name
+        if email:
+            print(f"note: Google returned no email claim – keeping {email} on record.",
+                  file=sys.stderr)
 
     data = json.loads(creds.to_json())
     data["email"] = email  # to_json() drops unknown keys, so it is re-added on refresh too
     data["email_source"] = "id_token" if from_claim else "inferred"
+    if os.path.exists(target):
+        shutil.copy2(target, target + ".bak")
     # Shared with the CLIs so the atomic write exists once – this copy used to
     # leak its temp file when the dump failed
-    gauth.write_token(data, TOKEN)
+    gauth.write_token(data, target)
 
-    print(f"token saved to {TOKEN}")
+    print(f"token saved to {target}")
     print(f"account: {email or 'unknown (no email claim returned)'}")
+    if target != gauth.TOKEN:
+        print(f"commands act as it under GAPI_ACCOUNT={email}")
     warn_disabled_apis(creds, scripts=OPTIONAL["--scripts"] in (data.get("scopes") or []))
 
 

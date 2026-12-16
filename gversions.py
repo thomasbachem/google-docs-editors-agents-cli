@@ -22,6 +22,7 @@ import sys
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+import gauth
 from gauth import DryRun, ToolError, credentials
 
 # The editor answers on docs.google.com, Sheets and Docs under different paths.
@@ -169,6 +170,17 @@ def _target(rows, rev):
     return found
 
 
+def _who():
+    """The editor's account to act as: the token's, among the accounts signed in to the profile.
+
+    Without it the editor took the profile's first account, and a token of another account
+    signed in beside it got HTTP 400 from the naming write, measured – the edit page itself
+    had answered as the account that could open the file.
+    """
+    email = str(gauth.token_data().get("email") or "").strip()
+    return {"authuser": email} if email else {}
+
+
 def _page_token(session, kind, file_id):
     """The edit page's session token the write endpoints require.
 
@@ -177,7 +189,7 @@ def _page_token(session, kind, file_id):
     editor page without the token is the page itself having changed, or no access.
     """
     from gchrome import profile
-    resp = session.get(f"{base(kind, file_id)}/edit", timeout=60)
+    resp = session.get(f"{base(kind, file_id)}/edit", params=_who(), timeout=60)
     found = TOKEN_RE.search(resp.text or "")
     if resp.status_code == 200 and found:
         return found.group(1)
@@ -195,7 +207,7 @@ def _page_token(session, kind, file_id):
 def _write(session, kind, file_id, op, token, **fields):
     """One naming request, as a multipart form exactly as the editor sends it."""
     resp = session.post(f"{base(kind, file_id)}/{op}",
-                        params={"token": token, "includes_info_params": "true"},
+                        params={"token": token, "includes_info_params": "true", **_who()},
                         files={k: (None, v) for k, v in fields.items()}, timeout=60)
     if resp.status_code == 403:
         # The cap's own refusal is a bare 403 (measured), and a second run naming at the same

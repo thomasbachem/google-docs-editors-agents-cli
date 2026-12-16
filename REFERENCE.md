@@ -439,6 +439,13 @@ field was set on a profile signed in without sync too – `is_consented_primary_
 Chrome Beta's (measured 2026-12-09). Reading a profile other than `Default` is unmeasured, as this
 Mac's Chrome has no other; if its cookies did not decrypt, the key refusal above would say so.
 
+A profile can hold several Google accounts signed in side by side, and the editor then acts as the
+first unless told otherwise. So the edit page and the naming write both carry `authuser=` with the
+token's address. Measured on 2026-12-16 with a token of a second account signed in beside the
+profile's own: without it, the edit page answered as the account that could open the file and the
+naming write with HTTP 400; with it, the version was named – and the profile's own account still
+names its files the same way.
+
 ## Exporting a tab
 
 `gsheets export` downloads the PDF link Drive's API itself hands out in a file's `exportLinks`
@@ -802,6 +809,11 @@ Document(url_or_id, suggest=True).replace("alt", "neu")  # proposed, not made, a
 doc.accept("suggest.abc")                  # settle an open suggestion – reject() and withdraw() too
 doc.versions()                             # the version history, names included (OAuth, anywhere)
 doc.export()                               # the selected tab's PDF – export_tab() adds its title
+
+import gdrive                              # Drive's part, on a token with auth.py --files
+gdrive.copy(url_or_id, "Kopie", into=folder)  # rename(), trash() and untrash() alike
+sheet.script_pull("script/")               # the bound Apps Script project (auth.py --scripts)
+os.environ["GAPI_ACCOUNT"] = "you@example.org"  # a Client made after this acts as that account
 ```
 
 Importing is not enough on its own: the interpreter running your script has to be
@@ -936,6 +948,13 @@ cannot resolve sheets.googleapis.com – is the network down?
 `GAPI_PYTHON` picks the interpreter the `gsheets`/`gdocs` wrappers exec, overriding both the
 bundled `.venv` and the `python3` fallback – the section above is what it is for.
 
+`GAPI_ACCOUNT` names the Google account to act as, by its address: its own `token.<address>.json`,
+or `token.json` where that records it, and its own `client_secret.<address>.json` where there is
+one. Unset, `token.json` is the one. It is read on every call, so a script can switch accounts
+between `Client`s – a service already built keeps the account it was built with. A name that is
+no address is refused, since it becomes part of a file name. README's "A second account" covers
+the consent.
+
 `GAPI_RETRIES` sets how many times a transient failure (429, 5xx) is retried: default 3, `0`
 disables, capped at 10. `GAPI_QUOTA_WAIT` sets the fixed pauses used to sit out a per-minute
 quota: default `20,40`, `0` disables. An unusable value warns and falls back rather than failing
@@ -943,9 +962,10 @@ the command. `GAPI_STATS` prints the call summary described under **Quota, measu
 set, `1`/`on`/`true`/`yes` counts within the one process, and any other value is taken as a path
 every process appends to.
 
-Each of the four was spelled `GTOOLS_…` until the project outgrew the directory it was named
-after. That spelling is still read, so nothing set before the rename stops working; where both
-are set the `GAPI_` one wins, and a complaint names whichever one carries the bad value.
+`GAPI_PYTHON`, `GAPI_RETRIES`, `GAPI_QUOTA_WAIT` and `GAPI_STATS` were spelled `GTOOLS_…` until
+the project outgrew the directory it was named after. That spelling is still read, so nothing set
+before the rename stops working; where both are set the `GAPI_` one wins, and a complaint names
+whichever one carries the bad value. `GAPI_ACCOUNT` came later and has no other spelling.
 
 The backoff sleeps `rand() * 2**n` per attempt, so a run lands anywhere below its ceiling – and
 the ceiling badly overstates it. Simulated over 200,000 runs: at 3 the total averages ~7s against

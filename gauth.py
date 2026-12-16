@@ -8,10 +8,12 @@ in ways that only show up later – see write_token() and credentials().
 
 import atexit
 import errno
+import glob
 import json
 import os
 import queue
 import re
+import shlex
 import socket
 import ssl
 import sys
@@ -31,7 +33,7 @@ warnings.filterwarnings("ignore", message=r"You are using a .*Python version",
                         category=FutureWarning, module=r"google\.")
 warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL", module="urllib3")
 
-from google.auth.exceptions import TransportError  # noqa: E402
+from google.auth.exceptions import RefreshError, TransportError  # noqa: E402
 from google.auth.transport.requests import Request  # noqa: E402
 from google.oauth2.credentials import Credentials  # noqa: E402
 from googleapiclient.errors import HttpError  # noqa: E402
@@ -349,6 +351,9 @@ class RetryingRequest(HttpRequest):
                                     getattr(self, "method", "GET")), size=size)
             try:
                 return super().execute(http=http, num_retries=tries)
+            except RefreshError as err:
+                # A token that outlives its run's start is refreshed in here, mid-run.
+                raise refused(err) from None
             except HttpError as err:
                 if wait is None or not minute_limit(err):
                     raise
@@ -584,10 +589,113 @@ SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 DOCS_SCOPE = "https://www.googleapis.com/auth/documents"
 
 
+# An account's address, the one thing that may go into a token's or client's file name.
+ADDRESS = r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+"
+
+
+def chosen_account():
+    """The account GAPI_ACCOUNT names, lower-cased, or "" for the default token.
+
+    An address and nothing else: the token records one, and it becomes part of a file
+    name, so a path cannot be.
+    """
+    name = (os.environ.get("GAPI_ACCOUNT") or "").strip().lower()
+    if name and not re.fullmatch(ADDRESS, name):
+        raise ToolError(f"GAPI_ACCOUNT={name!r} is no email address – name the Google "
+                        f"account, as `whoami` prints it")
+    return name
+
+
+def token_file(email):
+    """Where the token of the account `email` belongs, for auth.py to write.
+
+    Its own token.<email>.json where one exists, else token.json while that is free or
+    already this account's, else a new token.<email>.json – never another account's.
+    """
+    email = email.strip().lower()
+    if not re.fullmatch(ADDRESS, email):
+        raise ToolError(f"Google named the account {email!r}, which is no address a token "
+                        f"file can carry")
+    own = for_account(TOKEN, email)
+    if os.path.exists(own):
+        return own
+    if not os.path.exists(TOKEN) or recorded_email(TOKEN) == email:
+        return TOKEN
+    return own
+
+
+def for_account(path, name):
+    """`path` with the account's name before its extension: token.json -> token.<name>.json."""
+    stem, ext = os.path.splitext(path)
+    return f"{stem}.{name}{ext}"
+
+
+def recorded_email(path):
+    """The address the token at `path` records, lower-cased – "" for none or no file."""
+    try:
+        with open(path) as f:
+            return (json.load(f).get("email") or "").lower()
+    except (OSError, ValueError):
+        return ""
+
+
+def token_path(new=False):
+    """The token file in use: token.json, or the one for the account GAPI_ACCOUNT names.
+
+    That is token.<account>.json, or token.json itself where it records that account, so
+    the first account needs no second name. `new` returns where a token for an account
+    with none yet would go – auth.py's case – rather than refusing.
+    """
+    name = chosen_account()
+    if not name:
+        return TOKEN
+    own = for_account(TOKEN, name)
+    if os.path.exists(own):
+        return own
+    if recorded_email(TOKEN) == name:
+        return TOKEN
+    if new:
+        return own
+    known = known_accounts()
+    raise ToolError(f"no token for {name} – this checkout has "
+                    f"{', '.join(known) if known else 'none'}. Authorize it once:\n"
+                    f"  {auth_command()}")
+
+
+def secrets_path():
+    """The OAuth client: the chosen account's own client_secret.<account>.json if it has one.
+
+    One client serves every account it admits. A client whose consent screen admits only
+    its own organization turns away an account from another, which then needs a client of
+    its own, from a Cloud project there.
+    """
+    name = chosen_account()
+    own = for_account(SECRETS, name) if name else ""
+    return own if own and os.path.exists(own) else SECRETS
+
+
+def known_accounts():
+    """The address every token in the checkout records, the default token's first."""
+    stem, ext = os.path.splitext(TOKEN)
+    # Escaped, so a checkout under a directory named with [ or * still finds its tokens.
+    paths = [TOKEN] + sorted(glob.glob(glob.escape(stem) + ".*" + ext))
+    return [e for e in dict.fromkeys(recorded_email(p) for p in paths) if e]
+
+
+def other_accounts():
+    """Every other account with a token here – what GAPI_ACCOUNT can switch to."""
+    try:
+        current = (token_data().get("email") or "").lower()
+    except ToolError:
+        current = ""
+    return [a for a in known_accounts() if a != current]
+
+
 def token_data():
-    if not os.path.exists(TOKEN):
+    path = token_path()
+    if not os.path.exists(path):
         raise ToolError("no token.json – run auth.py once to authorize")
-    with open(TOKEN) as f:
+    with open(path) as f:
         return json.load(f)
 
 
@@ -604,7 +712,7 @@ def project():
     """Project id behind the OAuth client. Read from the client file so nothing –
     an agent least of all – has to open a credential to answer "which project?"."""
     try:
-        with open(SECRETS) as f:
+        with open(secrets_path()) as f:
             return json.load(f).get("installed", {}).get("project_id", "")
     except (OSError, ValueError):
         return ""
@@ -615,7 +723,7 @@ def write_token(data, path=None):
     and a half-written credential file would cost a browser re-authorization.
     The temp name must be unique per process: with a shared one, the loser of
     the race calls os.replace() on a file the winner already renamed away."""
-    target = path or TOKEN
+    target = path or token_path()
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target) or ".",
                                prefix=".token.", suffix=".tmp")
     try:
@@ -631,7 +739,39 @@ def write_token(data, path=None):
         raise
 
 
+def auth_command(how=""):
+    """The consent to run, as a line a shell takes as it is.
+
+    This interpreter, since it has the libraries and auth.py's own shebang may find one
+    that has not; the path quoted, since a checkout's may hold a space; and the account
+    GAPI_ACCOUNT picked, since a consent without it renews the default token instead.
+    """
+    try:
+        name = chosen_account()
+    except ToolError:
+        name = ""
+    return ((f"GAPI_ACCOUNT={name} " if name else "") + shlex.quote(sys.executable) + " "
+            + shlex.quote(os.path.join(HERE, "auth.py")) + (f" {how}" if how else ""))
+
+
+def refused(err):
+    """A ToolError for a token Google will no longer refresh, naming the consent that mends it.
+
+    Expired or revoked, Google answers `invalid_grant` – an app in Testing expires every
+    token seven days after its consent. Its traceback named no fix. A failure Google marks
+    retryable is its token endpoint's, not the token's, so that one is told to retry.
+    """
+    reason = err.args[0] if err.args else err
+    if getattr(err, "retryable", False):
+        return ToolError(f"Google could not refresh this token just now ({reason}) – the token "
+                         f"itself is not refused, so try again in a moment")
+    return ToolError(f"Google refused this token ({reason}) – it expired or was revoked, and an app "
+                     f"in Testing expires its tokens seven days after each consent. Consent "
+                     f"again:\n  {auth_command()}")
+
+
 def credentials():
+    path = token_path()     # once, so a refresh is written back where it was read
     data = token_data()
     # No scopes argument: the stored scopes are authoritative, so adding scopes
     # in auth.py cannot cause a scope-mismatch error here.
@@ -639,6 +779,8 @@ def credentials():
     if not creds.valid:
         try:
             creds.refresh(Request())
+        except RefreshError as err:
+            raise refused(err) from None
         except TransportError as err:
             # the reason is all a caller needs, not the four layers around it
             dead = network_failure(err)
@@ -649,7 +791,7 @@ def credentials():
         # to_json() drops unknown keys, so both are re-added on every refresh
         refreshed["email"] = data.get("email", "")
         refreshed["email_source"] = data.get("email_source", "")
-        write_token(refreshed)
+        write_token(refreshed, path)
     return creds
 
 
@@ -751,7 +893,13 @@ def http_error_message(err):
         detail = ("the API replied with an HTML error page, which usually means a "
                   "malformed or empty id" if body.lstrip().startswith("<")
                   else body[:300] or "no detail given")
-    return f"HTTP {status}: {detail}"
+    # A file this account cannot see may be another's, and that is the one hint an agent
+    # holding several tokens cannot get from Google.
+    unseen = status == 404 or (status == 403 and "permission" in detail.lower())
+    others = other_accounts() if unseen else []
+    hint = (f" – another account here may reach it: "
+            f"{' or '.join(f'GAPI_ACCOUNT={a}' for a in others)}" if others else "")
+    return f"HTTP {status}: {detail}{hint}"
 
 
 def require_scope(scope, what, how=""):
@@ -762,9 +910,8 @@ def require_scope(scope, what, how=""):
     option that asks for an opt-in scope.
     """
     if scope not in (token_data().get("scopes") or []):
-        command = os.path.join(HERE, "auth.py") + (f" {how}" if how else "")
         raise ToolError(
             f"this token carries no {what} scope.\n"
-            f"Run  {command}  once and consent again – same\n"
+            f"Run  {auth_command(how)}  once and consent again – same\n"
             "account, existing access kept, nothing else to change."
         )

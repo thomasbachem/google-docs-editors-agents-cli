@@ -2,7 +2,7 @@
 """Minimal Google Docs CLI, authorized via auth.py (token.json beside this script).
 
 Usage:
-  gdocs whoami                                # which Google account this token belongs to
+  gdocs whoami                                # the token's Google account, and any others here
   gdocs create  <title>                       # create a new document, prints its URL
   gdocs copy    <file> <title>                # copy any file, prints the copy's URL –
                                               #   --into=<folder> places it, else beside it
@@ -57,6 +57,9 @@ a multi-tab document it changes text in tabs you never looked at.
 A bare -- ends the flags, for text that itself starts with --tab=.
 --dry-run prints the request a writing command would send, and sends nothing.
 Reads still happen, so `append --dry-run` shows the index it really computed.
+GAPI_ACCOUNT=<address> before a command runs it as another Google account
+authorized here – `whoami` lists them, and an error for a document this account
+cannot see or open names the others.
 
 Every position is an index into the document, and EVERY EDIT SHIFTS THE ONES
 AFTER IT. So:
@@ -143,9 +146,10 @@ prints), and an empty label clears the name of the version `--rev` names – nev
 the current one by default. Naming has no API – the editor does it from the
 browser's session – so `name-version` borrows the signed-in session of the Chrome
 profile signed in as the token's account, `Default` when none is (never Chrome
-Beta's), and runs on macOS only; elsewhere it says so. See REFERENCE.md
-("Version history") for what was measured, and AGENTS.md for why this one command
-reaches past the token. Caps: 40 named versions a document, 15 a spreadsheet –
+Beta's), acting as the token's account among those signed in there, and runs on
+macOS only; elsewhere it says so. See REFERENCE.md ("Version history") for what
+was measured, and AGENTS.md for why this one command reaches past the token.
+Caps: 40 named versions a document, 15 a spreadsheet –
 each naming prints the count in use, and spending the last one warns. A long
 history comes back in part, measured, and `versions` says from which revision.
 
@@ -188,8 +192,8 @@ import gdrive
 import gexport
 import gversions
 from gauth import (DOCS_SCOPE, DryRun, RetryingRequest, ToolError, account, as_int,
-                   credentials, http_error_message, load_json, network_failure, project,
-                   require_scope, send, split_flags, token_data)
+                   credentials, http_error_message, load_json, network_failure,
+                   other_accounts, project, require_scope, send, split_flags, token_data)
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
@@ -852,6 +856,9 @@ def dispatch():
         proj = project()
         if proj:
             print(f"project: {proj}")
+        others = other_accounts()
+        if others:
+            print(f"also authorized: {', '.join(others)} – GAPI_ACCOUNT=<address> picks one")
         return
 
     if len(argv) < 3:

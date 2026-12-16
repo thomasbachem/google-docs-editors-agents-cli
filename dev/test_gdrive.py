@@ -206,7 +206,7 @@ try:
 except gauth.ToolError as err:
     said = str(err)
 check("a token that cannot write to Drive is refused with the fix, before any call",
-      "auth.py --files" in said, said[:80])
+      "auth.py" in said and said.split("  once")[0].endswith("--files"), said[:80])
 use_token([FILE])
 check("drive.file is enough to start", real_api() == "built")
 use_token(["https://www.googleapis.com/auth/drive"])

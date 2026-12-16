@@ -11,11 +11,11 @@ task, and none of them exists through the API. These are the API.
   PDF or PNG with its page count, and read, start and answer their comments
 - both – copy and rename any file, and move one into the bin and back, on an opt-in scope
 
-Two of the Google Docs editors, over their official APIs, sharing one OAuth client and one token –
-several ranges per call against a quota that counts calls, and every trap in the docs measured
-against the live API, not reasoned about, because a wrong claim costs an agent a silent bad
-write rather than a raised eyebrow. Slides and Forms are the same family and not built yet: the name
-is the family, not a claim about today.
+Two of the Google Docs editors, over their official APIs, sharing an OAuth client and a token per
+Google account – several ranges per call against a quota that counts calls, and every trap in the
+docs measured against the live API, not reasoned about, because a wrong claim costs an agent a
+silent bad write rather than a raised eyebrow. Slides and Forms are the same family and not built
+yet: the name is the family, not a claim about today.
 
 The token reads the whole **Drive**, read-only, for file chips: writing a chip to a Drive file
 makes Google read that file, and `drive.file` – the narrower scope – reaches only files the app is
@@ -89,11 +89,10 @@ Before a structural rebuild, leave a checkpoint you can restore to:
 Naming is the one thing here with no official API. The editor does it from the browser's own
 session, and Drive's `keepForever` is silently ignored on a native Sheet (both measured – see
 `REFERENCE.md`). So `name-version` borrows Chrome's signed-in session: it reads Chrome's cookie
-store and calls an undocumented editor endpoint. That means it runs **on macOS, with Chrome signed in to the
-account that owns the file** – the profile Chrome records as signed in to the token's account,
-else its first one (`Default`), and never Chrome Beta's. Everywhere else it says so and does
-nothing. Listing reads over the token and runs
-anywhere.
+store and calls an undocumented editor endpoint. That means it runs **on macOS, with Chrome signed
+in to the token's account** – in a profile of its own, or beside another account in Chrome's first
+profile (`Default`), never Chrome Beta's – and names the version as that account. Everywhere else
+it says so and does nothing. Listing reads over the token and runs anywhere.
 
 Two things worth knowing. It reaches past the OAuth token every other command stays within, which is
 why that code is one small, auditable file (`gchrome.py`) and why `AGENTS.md` carves it out by name;
@@ -185,9 +184,9 @@ the message.
 Under *Google Auth Platform*, in that same project:
 
 - *Branding* – an app name and your own address as the support email
-- *Audience* – *Internal* on a Workspace domain you administer: no test users, no publishing, no
-  verification, no warning screen. A **personal account** has no *Internal* – see below before
-  choosing *External*.
+- *Audience* – *Internal* on a Workspace account whose organization holds the project: no test
+  users, no publishing, no verification, no warning screen. A **personal account** has no
+  *Internal* – see below before choosing *External*.
 - *Clients* → *Create client* → application type *Desktop app*. Download the JSON – step 5 takes
   it out of `~/Downloads` on its own, or name it: `python3 auth.py <path>`.
 
@@ -196,9 +195,12 @@ which only that type permits. It refuses any other up front, because a Web clien
 consent screen and then fails on a redirect mismatch that names nothing.
 
 **External costs a seven-day token expiry** while the app is in *Testing*: the refresh token dies and
-the tools stop with `invalid_grant` until `auth.py` runs again. A personal account has no other
-option, so add your address under *Test users* and then *publish the app*, which ends the expiry
-at the cost of one "Google hasn't verified this app" screen wanting *Advanced → Go to …*.
+the tools stop with `invalid_grant`, naming the `auth.py` command that renews it. A personal account
+has no other option, so add your address under *Test users* – the consent then shows "Google hasn't
+verified this app", which *Continue* passes (measured). *Publishing the app* ends the expiry at the
+cost of that screen, but the Console allows it only once *Branding* names a home page and a privacy
+policy link (measured). Google also describes a *Personal* audience – one account, no expiry, no
+warning – which the Console did not offer a Gmail account (measured 2026-12-16).
 
 **If Internal is greyed out**, the project sits outside the organization – move or recreate it there
 rather than taking *External* as the way around. On a Workspace account you do not administer, both
@@ -241,6 +243,39 @@ everything else arrives as a dependency of those two.
 
 `auth.py` opens a browser consent and writes `token.json`. That file and `client_secret.json` are
 personal from here on – **Credentials** says what that means.
+
+## A second account
+
+One checkout holds a token per Google account. Authorize another with
+
+```sh
+GAPI_ACCOUNT=you@example.org ./.venv/bin/python auth.py
+```
+
+which has Google offer that account first and writes `token.you@example.org.json` beside
+`token.json`. Pick another account in the consent and that one is kept instead, under its own
+address – no consent replaces another account's token. A command then runs as that account under
+the same prefix – `GAPI_ACCOUNT=you@example.org gsheets info <sheet>` – and as the first one
+without it. `whoami` lists every account authorized here, and an error for a file the account
+cannot see or open names the others.
+
+A client whose consent screen is *Internal* admits only its own organization's accounts – Google
+turns any other away with "Error 403: org_internal" (measured), on a page that may name the
+browser's main account rather than the one asked for. Such an account needs a client of its own:
+an *Internal* one from a Cloud project of its organization, or an *External* one, which admits any
+account and is the only kind a personal Gmail account can use. Both measured: a Workspace account of
+another organization, whose admins let it create a project there, got an *Internal* client with no
+test user, warning screen or expiry; a Gmail account got an *External* client in *Testing*, itself
+its test user, at a token that lasts seven days until the app is published (step 2). Every command
+worked with either. Steps 1 and 2 again make it, signed in as that account, and the same prefix
+hands it over:
+
+```sh
+GAPI_ACCOUNT=you@example.org ./.venv/bin/python auth.py <the downloaded JSON>
+```
+
+keeps it as `client_secret.you@example.org.json`, leaving the first client as it is. One *External*
+client serves several accounts, each handed the same JSON.
 
 ## Putting it on PATH
 
@@ -313,15 +348,16 @@ instructions* went when Cowork and chat became one Claude.
 
 ## Credentials
 
-`token.json` and `client_secret.json` are personal. The **code** is shareable, the credentials are
-not – a copy for **another person** needs its own Google Cloud project and its own consent.
+`token.json` and `client_secret.json` are personal, and so is every further account's pair. The
+**code** is shareable, the credentials are not – a copy for **another person** needs its own Google
+Cloud project and its own consent.
 
 Personal means per-person, not per-machine. Copying your own token into a cloud sandbox running your
 own agent is not sharing it, and is what lets Cowork run these at all. The scope list says what is
 at stake: `spreadsheets`, `documents`, `drive.readonly`, `openid`, `userinfo.email` – a token that
-escapes reads every file in the account's Drive and can edit any spreadsheet or document in it, and
-with `--files` makes files, and renames or trashes the ones it made.
-Handing the pair to another
+escapes reads every file in the account's Drive and can edit any spreadsheet or document in it.
+With `--files` it also makes files and renames or trashes the ones it made, and with `--scripts`
+it can rewrite the Apps Script code of any spreadsheet it can edit. Handing the pair to another
 person is the line, not moving them off this disk.
 
 Where they move to differs by task. A Cowork task on the local VM mounts the folder from this
@@ -334,12 +370,14 @@ says so. If you would rather the pair never left the machine, that dialog is whe
 ./.venv/bin/python auth.py
 ```
 
-Opens a browser consent and rewrites `token.json`, keeping a `.bak`. It refuses to overwrite when
-the consent lands on a different Google account than the token records, so an accidental sign-in
-as the wrong user cannot orphan the existing spreadsheets. Needed only when scopes change or the
-refresh token is revoked; expiry alone is handled automatically. A consent only ever adds: it asks
-again for every scope the token already holds, so `--scripts` or `--files` need not be repeated, and a token
-holding the full `drive` scope of earlier versions keeps it – delete `token.json` first to narrow
-one. A token from before the Drive scope keeps working for everything but writing file chips. The
-old token stays behind in `token.json.bak`, and a new consent need not revoke it, so delete that
-file once the new token works.
+Opens a browser consent, with Google offering the token's account first, and rewrites
+`token.json`, keeping a `.bak`. A consent landing on a different Google account than the token
+records leaves `token.json` alone and keeps that account beside it, so an accidental sign-in as the
+wrong user cannot orphan the existing spreadsheets. Another account re-consents under its
+`GAPI_ACCOUNT` prefix. Needed only when scopes change or the refresh token is revoked or, for an
+*External* client in *Testing*, expired; a command that meets one names the consent to run. A
+consent only ever adds: it asks again for every scope the token already holds, so `--scripts` or
+`--files` need not be repeated, and a token holding the full `drive` scope of earlier versions keeps
+it – delete `token.json` first to narrow one. A token from before the Drive scope keeps working for
+everything but writing file chips. The old token stays behind in `token.json.bak`, and a new consent
+need not revoke it, so delete that file once the new token works.
